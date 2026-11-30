@@ -5122,3 +5122,25 @@ fn doc_password_required() {
     assert!(wordcraft_docx::read(&pkg).is_ok());
     assert!(wordcraft_docx::read(&enc).is_err());
 }
+
+/// Regression: numeric-keypad named keys must now normalize and resolve (the en-dash/minus on
+/// the numpad is the `Minus` key, `Mod+-`; plus is `Mod+=`; period `Mod+.`; slash `Mod+/`).
+#[cfg(test)]
+mod numeric_keypad_keys {
+    use crate::keymap::normalize;
+
+    #[test]
+    fn numeric_pad_keys_resolve() {
+        // Numpad digits: main row and numpad share Num0..Num9 in egui.
+        assert_eq!(normalize("num0").as_deref(), Some("Num0"));
+        assert_eq!(normalize("num1").as_deref(), Some("Num1"));
+        assert_eq!(normalize("num9").as_deref(), Some("Num9"));
+        // Operator keys: plus is the = key, minus is -, period is ., slash is /.
+        assert_eq!(normalize("mod+=").as_deref(), Some("Mod+="));
+        assert_eq!(normalize("mod+-").as_deref(), Some("Mod+-"));
+        assert_eq!(normalize("mod+.").as_deref(), Some("Mod+."));
+        assert_eq!(normalize("mod+/").as_deref(), Some("Mod+/"));
+        // Hyper is not a key.
+        assert_eq!(normalize("hyper+k"), None);
+    }
+}

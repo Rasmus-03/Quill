@@ -145,7 +145,8 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .key("Shift+F5")
         .pure(),
-        CommandSpec::new("edit.formatPainter", "Format Painter", "Home › Clipboard", painter).params(r#"{"sticky"?: bool}"#).pure(),
+        CommandSpec::new("edit.formatPainter", "Format Painter", "Home › Clipboard", painter).params(r#"{"sticky"?: bool}"#).pure()
+            .key("Shift+F1"),
         CommandSpec::new("edit.copyFormat", "Copy Formatting", "Home › Clipboard", |s, _| {
             painter_pick(s);
             sel_result(s)

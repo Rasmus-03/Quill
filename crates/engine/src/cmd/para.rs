@@ -120,7 +120,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     p.space_after_auto = Some(false);
                 }
             })
-        }),
+        })
+            .key("Mod+Shift+0"),
         // Back to the paragraph style: direct indents, spacing, alignment… go; the style, list
         // membership and drop cap stay. ⌘Q quits on macOS, so Word for Mac uses ⌃Q.
         CommandSpec::new("para.reset", "Reset Paragraph Formatting", "Home › Paragraph", |s, _| {

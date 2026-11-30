@@ -21,8 +21,33 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_KEY_LEN: usize = 48;
 
 /// Named (non-character) keys, in their canonical spelling.
-const NAMED: &[&str] =
-    &["Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Enter", "Tab", "Backspace", "Delete", "Escape", "Space", "Insert"];
+const NAMED: &[&str] = &[
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Enter",
+    "Tab",
+    "Backspace",
+    "Delete",
+    "Escape",
+    "Space",
+    "Insert",
+    "Num0",
+    "Num1",
+    "Num2",
+    "Num3",
+    "Num4",
+    "Num5",
+    "Num6",
+    "Num7",
+    "Num8",
+    "Num9",
+];
 
 /// Custom keyboard shortcuts. `assigned` maps a key to the command it runs; `removed` holds
 /// built-in keys that were taken away (removed, or reassigned to another command).
@@ -217,6 +242,9 @@ mod tests {
         assert_eq!(normalize("Ctrl+pagedown").as_deref(), Some("Ctrl+PageDown"));
         for junk in ["", "Mod+", "Hyper+K", "F99", "Mod+Shift+NotAKey", "Mod+\u{7}", &"x".repeat(100)] {
             assert_eq!(normalize(junk), None, "{junk:?}");
+        }
+        for ok in ["num0", "num1", "num9", "f24"] {
+            assert!(normalize(ok).is_some(), "{ok}");
         }
     }
 
