@@ -75,6 +75,7 @@ languages, screen-reader access, ecosystem decisions (VBA, add-ins, cloud), an i
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-01 | minor | Release 1.2.0: initial release |
 | 2026-11-23 | trivial | M4 and M11: grouping and ungrouping floating pictures, shapes and text boxes are implemented; remaining object gaps are listed in `gaps.md` #10 |
 | 2026-10-21 | minor | Release 1.1.0: Nextcloud (a new `wordcraft-cloud` crate; the Navigation pane's Nextcloud tab connects, browses, opens, saves, shares and searches a server; a file that changed there is not overwritten), Obsidian with a backlinks view, a tags view and Insert › Link, Focus mode that really hides the interface, and the cleanup ritual (`cargo xtask test` removes what the run left behind). The roadmap's focus is unchanged: the beta list (gaps #1–#7) comes first |
 | 2026-10-12 | minor | M15: Portuguese proofing (pt-BR spelling from the installed VERO dictionary, suggestions, grammar, hyphenation; Review › Language gains Português (Brasil)) |
