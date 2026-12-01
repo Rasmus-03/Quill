@@ -1,39 +1,28 @@
 [package]
 name = "wordcraft-engine"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "WordCraft engine: session, selection, undo, the command registry (every action is a command), Word's command catalog, file I/O dispatch"
+version = "0.1.0"
+edition = "2021"
 
-[lints]
-workspace = true
+[[bin]]
+name = "wordcraft-engine"
+path = "main.rs"
 
 [dependencies]
-wordcraft-geom = { workspace = true }
-wordcraft-doc = { workspace = true }
-wordcraft-fonts = { workspace = true }
-wordcraft-layout = { workspace = true }
-wordcraft-render = { workspace = true }
-wordcraft-proof = { workspace = true }
-wordcraft-docx = { workspace = true }
-wordcraft-docbin = { workspace = true }
-wordcraft-pdf = { workspace = true }
-wordcraft-formats = { workspace = true }
-wordcraft-cloud = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-log = { workspace = true }
-regex = { workspace = true }
-regex-automata = { workspace = true }
-image = { workspace = true }
-zeroize = { workspace = true }
+# AI text generation providers
+openrouter-rs = { version = "0.3", optional = true }
+reqwest = { version = "0.12", features = ["json"] }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# The browser clock for `now_iso` (`SystemTime::now()` panics on wasm32).
-js-sys = "0.3"
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Channel for async communication
+async-channel = "2.0"
 
 [dev-dependencies]
-zip = { workspace = true }
-# The mock Nextcloud server the cloud tests run against.
-wordcraft-cloud = { workspace = true, features = ["testkit"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[features]
+default = []
+openrouter-provider = ["dep:openrouter-rs"]
+huggingface-provider = ["dep:reqwest"]
