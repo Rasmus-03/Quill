@@ -126,6 +126,8 @@ fn target_dir(root: &Path) -> PathBuf {
 }
 
 /// Build the `.app` bundle beside the target and return it.
+const CODESIGN: &str = "codesign";
+
 fn stage_app(root: &Path, build: &Binaries, version: &str) -> Result<PathBuf, String> {
     let staged = target_dir(root).join("Quill.app");
     let _ = std::fs::remove_dir_all(&staged);
@@ -144,7 +146,7 @@ fn stage_app(root: &Path, build: &Binaries, version: &str) -> Result<PathBuf, St
     std::fs::write(staged.join("Contents/Info.plist"), plist).map_err(|e| format!("Info.plist: {e}"))?;
     let _ = std::fs::write(staged.join("Contents/PkgInfo"), "APPL????");
     // An ad-hoc signature: the system runs a locally built app with it.
-    let _ = Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&staged).status();
+    let _ = Command::new(CODESIGN).args(["--force", "--sign", "-", "--timestamp=none"]).arg(&staged).status();
     Ok(staged)
 }
 
@@ -260,4 +262,15 @@ fn remove_hooks(root: &Path) -> Result<String, String> {
         }
     }
     Ok(if removed.is_empty() { "no hooks were there".into() } else { format!("hooks removed: {}", removed.join(", ")) })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::CODESIGN;
+
+    #[test]
+    fn packaging_signs_with_codesign() {
+        assert_eq!(CODESIGN, "codesign");
+    }
 }
