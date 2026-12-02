@@ -66,7 +66,7 @@ fn install(root: &Path) -> Result<String, String> {
         if let Err(e) = std::fs::rename(&staged, &app) {
             // Put the old one back if the new one could not take its place.
             if old.exists() {
-                let _ = std::fs::rename(&old, &app);
+                let _ = std::fs::rename(&old, &app).unwrap();
             }
             return Err(format!("{}: {e}", app.display()));
         }
