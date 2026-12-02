@@ -12,7 +12,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         return Err(format!("quill-cli parity failed:\n{}", String::from_utf8_lossy(&out.stderr)));
     }
     let md = String::from_utf8_lossy(&out.stdout).to_string();
-    let path = root.join("docs/parity-checklist.md");
+    let path = root.join("docs").join("parity-checklist.md");
     std::fs::write(&path, &md).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(line) = md.lines().find(|l| l.starts_with("**")) {
         println!("{line}");
