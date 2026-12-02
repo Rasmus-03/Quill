@@ -164,7 +164,7 @@ fn remove_old_in(dir: &Path, prefixes: &[&str], keep: Duration) -> Removed {
             let bytes = meta.len();
             match std::fs::remove_file(&path) {
                 Ok(()) => removed.add(Removed { entries: 1, bytes }),
-                Err(e) => log::warn!("clean: {}: {e}", path.display()),
+                Err(e) => eprintln!("clean: {}: {e}", path.display()),
             }
         }
     }
