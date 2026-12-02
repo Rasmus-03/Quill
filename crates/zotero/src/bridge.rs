@@ -32,6 +32,7 @@ const PLACEHOLDER_URL: &str = "https://www.zotero.org/?";
 /// Most field ids one `Document_convert` call may name (Zotero sends each field once).
 const MAX_CONVERT_IDS: usize = 100_000;
 /// Most placeholders one conversion call may name.
+#[allow(dead_code)]
 const MAX_PLACEHOLDERS: usize = 10_000;
 
 // Alert buttons (Zotero's constants) and the affirmative answer for each.
