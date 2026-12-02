@@ -144,7 +144,7 @@ fn stage_app(root: &Path, build: &Binaries, version: &str) -> Result<PathBuf, St
     std::fs::write(staged.join("Contents/Info.plist"), plist).map_err(|e| format!("Info.plist: {e}"))?;
     let _ = std::fs::write(staged.join("Contents/PkgInfo"), "APPL????");
     // An ad-hoc signature: the system runs a locally built app with it.
-    let _ = Command::new("codesigngn").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&staged).status();
+    let _ = Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&staged).status();
     Ok(staged)
 }
 
