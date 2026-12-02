@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 #![warn(missing_docs)]
 #![warn(missing_docs)]
+#![warn(missing_docs)]
 
 mod bridge;
 pub mod client;
