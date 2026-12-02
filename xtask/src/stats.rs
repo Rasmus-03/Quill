@@ -20,7 +20,7 @@ fn walk(dir: &Path, c: &mut Counts) {
         let name = name.to_string_lossy();
         if p.is_dir() {
             // Nested fuzz workspaces and build output are not part of the crate.
-            if name != "target" && name != "fuzz" && !name.starts_with('.') {
+            if name != "target" && name != "fuzz" && name != "vendor" && !name.starts_with('.') {
                 walk(&p, c);
             }
         } else if name.ends_with(".rs")
