@@ -157,7 +157,7 @@ impl Animations {
         }
     }
 
-    pub fn from_code(code: &str) -> Option<Animations> {
+    pub fn from_code(code: &str) -> Option<Self> {
         Animations::ALL.into_iter().find(|a| a.code().eq_ignore_ascii_case(code.trim()))
     }
 
