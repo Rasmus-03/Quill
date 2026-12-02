@@ -146,8 +146,16 @@ fn stage_app(root: &Path, build: &Binaries, version: &str) -> Result<PathBuf, St
     std::fs::write(staged.join("Contents/Info.plist"), plist).map_err(|e| format!("Info.plist: {e}"))?;
     let _ = std::fs::write(staged.join("Contents/PkgInfo"), "APPL????");
     // An ad-hoc signature: the system runs a locally built app with it.
-    let _ = Command::new(CODESIGN).args(["--force", "--sign", "-", "--timestamp=none"]).arg(&staged).status();
+    let _ = codesign_command(&staged).status();
     Ok(staged)
+}
+
+/// The ad-hoc signing command, kept in one place so the packaging path can be
+/// tested without running `codesign`.
+fn codesign_command(staged: &Path) -> Command {
+    let mut command = Command::new(CODESIGN);
+    command.args(["--force", "--sign", "-", "--timestamp=none"]).arg(staged);
+    command
 }
 
 /// The commit the build came from, for the About window.
@@ -267,10 +275,12 @@ fn remove_hooks(root: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::CODESIGN;
+    use super::codesign_command;
+    use std::path::Path;
 
     #[test]
     fn packaging_signs_with_codesign() {
-        assert_eq!(CODESIGN, "codesign");
+        let command = codesign_command(Path::new("/tmp/Quill.app"));
+        assert_eq!(command.get_program(), "codesign");
     }
 }
