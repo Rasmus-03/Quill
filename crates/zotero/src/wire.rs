@@ -39,7 +39,7 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, ZoteroError> {
     }
     let [t0, t1, t2, t3, l0, l1, l2, l3] = head;
     let txid = u32::from_be_bytes([t0, t1, t2, t3]);
-    let len = usize::try_from(u32::from_be_bytes([l0, l1, l2, l3])).unwrap_or(usize::MAX);
+    let len = usize::try_from(u32::from_be_bytes([l0, l1, l2, l3])).unwrap_or(MAX_FRAME + 1);
     if len > MAX_FRAME {
         return Err(ZoteroError::Protocol(format!("frame of {len} bytes is over the {MAX_FRAME}-byte limit")));
     }
