@@ -87,7 +87,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             let old = read(&text)?;
             let updated = replace(&text, new)?;
             // Write atomically: a half-written root manifest breaks every build in the workspace.
-            let tmp = path.with_extension("cargo-toml-xtask-version");
+            let tmp = root.join("target").join("Cargo.toml.xtask-version");
             std::fs::create_dir_all(root.join("target")).map_err(|e| format!("create target/: {e}"))?;
             std::fs::write(&tmp, updated).map_err(|e| format!("write {}: {e}", tmp.display()))?;
             std::fs::rename(&tmp, &path).map_err(|e| format!("replace {}: {e}", path.display()))?;
