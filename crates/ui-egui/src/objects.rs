@@ -27,6 +27,7 @@ const EDGE: f32 = 5.0;
 const PREVIEW_OPACITY: u8 = 170;
 /// Arrow-key nudge, points (Ctrl/Alt: fine).
 const NUDGE: f32 = 6.0;
+/// Fine arrow-key nudge, points.
 const NUDGE_FINE: f32 = 1.0;
 
 /// An object being dragged by its frame.
