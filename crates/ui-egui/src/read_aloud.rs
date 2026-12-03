@@ -116,7 +116,7 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
                         run = Some(("readAloud.speed", json!({"value": rate})));
                     }
                 }
-                if ui.small_button("1×").on_hover_text(tl!("Normal speed")).clicked() {
+                if ui.small_button("1×").on_hover_text(tl!("Reset to normal speed")).clicked() {
                     run = Some(("readAloud.speed", json!({"value": 1.0})));
                 }
             });
