@@ -14,7 +14,7 @@ thread_local! {
 
 /// Every English string looked up while the pseudo-language was on.
 pub fn looked_up() -> BTreeSet<String> {
-    LOOKED_UP.with_borrow(Clone::clone)
+    LOOKED_UP.with(|l| l.borrow().clone())
 }
 
 pub fn on() -> bool {
