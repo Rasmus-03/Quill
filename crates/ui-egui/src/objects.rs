@@ -22,7 +22,7 @@ use crate::frame::{self, Drag, Grab};
 use crate::theme::Tokens;
 
 /// The band along a text box's border that grabs the box rather than its text, screen points.
-const EDGE: f32 = 5.0;
+const EDGE: f32 = 6.0;
 /// How opaque the drag preview of an object's pixels is (0–255).
 const PREVIEW_OPACITY: u8 = 170;
 /// Arrow-key nudge, points (Ctrl/Alt: fine).
