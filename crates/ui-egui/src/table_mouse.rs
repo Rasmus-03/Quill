@@ -64,7 +64,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect]
                 return true;
             }
             // Released: a drag moves the table (one undo step), a click selects it.
-            let moved = (d.to.0 - d.from.0).abs() >= 0.5 || (d.to.1 - d.from.1).abs() >= 0.5;
+            let moved = (d.to.0 - d.from.0).hypot(d.to.1 - d.from.1) >= 0.5;
             let id = if moved && table_mouse::movable(&d.target.geom) { "table.moveDrag" } else { "table.selectAt" };
             if let Err(e) = app.run(id, at) {
                 app.status(e);
