@@ -143,7 +143,7 @@ mod tests {
             ..Default::default()
         };
         let mut a = app(services);
-        // Ctrl+V: the paste eventntntntntntntnt carries the text.
+        // Ctrl+V: the paste eventntntntntntntntnt carries the text.
         a.run("edit.paste", json!({"text": "plain strong"})).unwrap();
         assert_eq!(first_para(&a), "plain strong");
         assert!(!bold_at(&a, 0) && bold_at(&a, 7));
