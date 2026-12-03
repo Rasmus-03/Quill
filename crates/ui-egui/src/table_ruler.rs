@@ -42,6 +42,7 @@ fn marker(painter: &egui::Painter, r: Rect, t: &Tokens) {
     painter.rect_stroke(r, 1.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
     let c = r.center();
     let (along, across) = if r.height() > r.width() { (vec2(0.0, 3.0), vec2(1.5, 0.0)) } else { (vec2(3.0, 0.0), vec2(0.0, 1.5)) };
+    let _ = t;
     for k in [-1.0_f32, 0.0, 1.0] {
         let m = c + along * k;
         painter.line_segment([m - across, m + across], Stroke::new(1.0, t.text_dim));
