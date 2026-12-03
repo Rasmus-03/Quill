@@ -34,7 +34,7 @@ impl Appearance {
     }
 
     pub fn from_code(code: &str) -> Option<Appearance> {
-        Appearance::ALL.into_iter().find(|a| a.code().eq_ignore_ascii_case(code.trim()))
+        Appearance::ALL.iter().copied().find(|a| a.code().eq_ignore_ascii_case(code.trim()))
     }
 
     /// The English label (translated with `tl!` where shown).
