@@ -90,7 +90,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect]
                 && let Some(d) = app.canvas.ink.as_mut()
                 && let Some((x, y)) = on_page(rects, layout, scale, d.page, p)
             {
-                let far = d.pts.last().is_none_or(|[lx, ly]| ((x - lx).powi(2) + (y - ly).powi(2)).sqrt() * scale >= MIN_STEP_PX);
+                let far = d.pts.last().map_or(true, |&[lx, ly]| ((x - lx).powi(2) + (y - ly).powi(2)).sqrt() * scale >= MIN_STEP_PX);
                 if far && d.pts.len() < MAX_POINTS {
                     d.pts.push([x, y]);
                 }
