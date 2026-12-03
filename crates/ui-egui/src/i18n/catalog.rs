@@ -32,7 +32,7 @@ pub struct Catalog {
 }
 
 fn unescape(text: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len() + 1);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if c != '\\' {
