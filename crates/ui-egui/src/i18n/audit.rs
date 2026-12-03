@@ -29,7 +29,7 @@ fn frames(ctx: &egui::Context, app: &mut WordApp, steps: Vec<Vec<egui::Event>>) 
     // Wide enough that no ribbon tab overflows behind its scroll arrows.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2560.0, 900.0));
     let mut drawn = Vec::new();
-    let n = steps.len() + 3;
+    let n = steps.len() + 4;
     let mut steps = steps.into_iter();
     for _ in 0..n {
         TIME.set(TIME.get() + 0.1);
