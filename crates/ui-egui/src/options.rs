@@ -119,6 +119,7 @@ pub fn page(app: &mut WordApp, ui: &mut Ui) {
                 ui.painter().text(egui::pos2(r.min.x + 12.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, t.text);
                 if resp.clicked() {
                     app.ui.options_pane = id.to_string();
+app.ui.options_pane = id.to_string();
                 }
             }
         });
