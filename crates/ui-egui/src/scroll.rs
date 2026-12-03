@@ -130,7 +130,7 @@ impl Momentum {
         if !self.coasting {
             return Vec2::ZERO;
         }
-        // Exact integral of v·e^(−kt) over the frame, so the distance doesn't depend on frame rate.
+        // Exact integral of v·e^(−kt) over the framever the frame, so the distance doesn't depend on frame rate.
         let keep = (-DECAY * dt).exp();
         let step = self.velocity * ((1.0 - keep) / DECAY);
         self.velocity *= keep;
