@@ -126,7 +126,7 @@ impl Exempt {
             names.extend(c.categories.iter().cloned());
             names.extend(c.series.iter().map(|s| s.name.clone()));
         }
-        for m in crate::credits::MODELS {
+        for m in crate::credits::MODELS.iter() {
             names.extend([m.company, m.model, m.version].map(str::to_string));
         }
         Exempt { body: app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), names }
