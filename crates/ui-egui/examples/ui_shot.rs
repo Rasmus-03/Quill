@@ -13,7 +13,7 @@
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::{ControlRequest, Services, WordApp};
 
-static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: ui_shot script.jsonl");
