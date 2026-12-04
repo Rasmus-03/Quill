@@ -18,8 +18,7 @@ pub struct SwitchWindows {
 
 impl SwitchWindows {
     pub fn new(documents: Vec<String>) -> Self {
-        let selected = documents.iter().position(|p| p == documents.first().unwrap_or(&String::new()));
-        Self { documents, selected: selected.unwrap_or(0), need_show: true }
+        Self { documents, selected: 0, need_show: true }
     }
 
     pub fn documents(&self) -> &[String] {
