@@ -110,7 +110,7 @@ pub struct CaretGlide {
     opacity: f32,
     glide: Option<Glide>,
     fade: Option<FadeIn>,
-    /// A key or a mouse button was pressed last frame: the canvas handles its keys and its mouse
+    /// A key or a mouse button was pressed last frame: the canvas handles its keys and mouse
     /// at the end of a frame, so the move they make is seen one frame later.
     keys: bool,
     pointer: bool,
