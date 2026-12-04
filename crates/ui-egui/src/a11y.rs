@@ -82,7 +82,7 @@ pub fn expose(app: &mut crate::WordApp, ctx: &egui::Context, doc_id: Id, layout:
     let pages = page_window(rects, view).unwrap_or((0, 0));
     let sel = (app.session.sel.anchor.clone(), app.session.sel.focus.clone());
     let key = Key { layout: layout.clone(), doc: doc_id, pages, rects: rects.get(pages.0..pages.1).unwrap_or_default().to_vec(), sel };
-    if !app.canvas.a11y.key.as_ref().is_some_and(|k| k.same(&key)) {
+    if !app.canvas.a11y.key.as_ref().map_or(false, |k| k.same(&key)) {
         app.canvas.a11y.tree = build(&app.session.doc, layout, doc_id, rects, pages, (&key.sel.0, &key.sel.1));
         app.canvas.a11y.key = Some(key);
     }
