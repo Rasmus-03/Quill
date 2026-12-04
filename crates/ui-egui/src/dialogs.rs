@@ -31,7 +31,7 @@ pub struct FindExtra {
     pub to_replace: bool,
 }
 
-/// The tabs of the Find and Replace dialog (#712).
+/// The tabs of the Find and Replace dialog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FindTab {
