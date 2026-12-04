@@ -110,6 +110,7 @@ fn accents(app: &WordApp) -> [Color32; 3] {
 pub fn preview(p: &egui::Painter, r: Rect, kind: ChartType, col: [Color32; 3], line: Color32) {
     let r = r.shrink(r.width().min(r.height()) * 0.12);
     let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
+  let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
     let bar = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), 0.0, c);
     let axis = Stroke::new(1.0, line);
     let data: [[f32; 4]; 3] = [[0.45, 0.6, 0.5, 0.8], [0.3, 0.4, 0.65, 0.5], [0.2, 0.3, 0.35, 0.6]];
