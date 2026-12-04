@@ -33,7 +33,7 @@ pub enum FileDialogRequest {
 /// cancelled, or an error when no system dialog could be shown (the app then shows its own).
 pub type FileDialogAnswer = Result<Option<String>, String>;
 
-const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "wmf", "emf"];
+const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "wmf", "emf", "avif"];
 // Like `io::OPEN_EXTS`, which the engine opens by; `pdf` is the desktop reflow import, which is
 // engine-side, so the dialog lists it for the desktop and the web shell keeps it out.
 const DOCUMENTS: &[&str] = &["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "rtf", "txt", "md", "html", "htm", "tex", "pdf", "json", "xml"];
