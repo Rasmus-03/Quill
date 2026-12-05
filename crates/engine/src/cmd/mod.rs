@@ -1,6 +1,7 @@
 //! Command implementations, one module per area. Each module exposes `specs()`.
 
 pub mod accessibility;
+pub(crate) mod advanced_math;
 pub(crate) mod arith_steps;
 pub mod canvas;
 pub mod caret;
@@ -90,6 +91,7 @@ pub fn registry() -> Registry {
     v.extend(fields::specs());
     v.extend(mailings::specs());
     v.extend(mathcraft::specs());
+    v.extend(advanced_math::specs());
     v.extend(mathgraf::specs());
     v.extend(citations::specs());
     v.extend(index::specs());
