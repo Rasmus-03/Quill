@@ -564,8 +564,11 @@ impl WordApp {
         }
         // First run (or wiped prefs): the math tab builds itself.
         wordcraft_engine::cmd::mathcraft::ensure_wordmat_tab(&mut session);
-        if !wordcraft_engine::cmd::mathcraft::maxima_available() {
-            session.status = "Maxima is missing — install it before calculating (e.g. sudo pacman -S maxima)".to_string();
+        let maxima = wordcraft_engine::cmd::mathcraft::maxima_installation();
+        if !maxima.available() {
+            session.status = "Math needs Maxima. Install it, then restart Quill; see docs/wordmat-fane.md for setup.".to_string();
+        } else {
+            session.status = maxima.detail;
         }
         WordApp {
             session,
