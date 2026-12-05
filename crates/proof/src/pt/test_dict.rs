@@ -6,6 +6,7 @@
 //! suggestion tables (`TRY`, `MAP` for accents, `REP` for common confusions) and one prefix.
 
 pub const AFF: &str = "SET UTF-8
+LANG pt_BR
 FLAG UTF-8
 FORBIDDENWORD F
 TRY aeiousrntmdlcpvgqbzfhjxçãõáéíóúâêôkw
