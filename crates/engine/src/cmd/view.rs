@@ -84,6 +84,18 @@ pub fn specs() -> Vec<CommandSpec> {
             sel_result(s)
         })
         .pure(),
+        CommandSpec::new("view.arrangeAll", "Arrange All", "View › Window", |s, _| {
+            s.view.arrange_all = true;
+            Ok(json!({"arranged": true}))
+        })
+        .pure(),
+        CommandSpec::new("view.sideBySide", "View Side by Side", "View › Window", |s, v| toggle(s, v, |x| &mut x.side_by_side)).pure(),
+        CommandSpec::new("view.syncScroll", "Synchronous Scrolling", "View › Window", |s, v| toggle(s, v, |x| &mut x.synchronous_scrolling)).pure(),
+        CommandSpec::new("view.switchWindows", "Switch Windows", "View › Window", |s, _| {
+            s.ui_requests.push(json!({"open": "switchWindows"}));
+            sel_result(s)
+        })
+        .pure(),
         CommandSpec::new("view.split", "Split", "View › Window", |s, _| {
             s.ui_requests.push(json!({"toggle": "split"}));
             sel_result(s)
@@ -157,6 +169,23 @@ fn read_line_spacing(s: &mut Session, v: &Value) -> CmdResult {
     };
     s.view.read_line_spacing = spacing;
     Ok(json!({"spacing": spacing}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wordcraft_doc::Document;
+
+    #[test]
+    fn window_view_commands_update_state() {
+        let mut s = Session::new(Document::new());
+        assert_eq!(s.run("view.sideBySide", &json!({"value": true})).unwrap()["value"], true);
+        assert_eq!(s.run("view.syncScroll", &json!({"value": true})).unwrap()["value"], true);
+        assert_eq!(s.run("view.arrangeAll", &json!({})).unwrap()["arranged"], true);
+        assert!(s.view.side_by_side && s.view.synchronous_scrolling && s.view.arrange_all);
+        s.run("view.switchWindows", &json!({})).unwrap();
+        assert_eq!(s.ui_requests.last().and_then(|v| v.get("open")).and_then(Value::as_str), Some("switchWindows"));
+    }
 }
 
 fn zoom(s: &mut Session, v: &Value) -> CmdResult {
