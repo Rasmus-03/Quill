@@ -22,6 +22,8 @@ pub const OPEN_EXTS: &[&str] = &[
     "markdown",
     "html",
     "htm",
+    "mht",
+    "mhtml",
     "rtf",
     "odt",
     "tex",
@@ -29,11 +31,15 @@ pub const OPEN_EXTS: &[&str] = &[
     "ltx",
     "pdf",
     "xml",
+    "wordml",
+    "mht",
+    "mhtml",
     "wcraft.json",
     "json",
 ];
 /// Formats WordCraft saves (Save As).
-pub const SAVE_EXTS: &[&str] = &["docx", "docm", "dotx", "dotm", "pdf", "txt", "md", "html", "rtf", "odt", "tex", "png", "json", "xml"];
+pub const SAVE_EXTS: &[&str] =
+    &["docx", "docm", "dotx", "dotm", "pdf", "txt", "md", "html", "mht", "mhtml", "rtf", "odt", "tex", "png", "json", "xml", "wordml"];
 
 /// The extension of a file name or path, lower-case; empty when the file name has none (a dot
 /// in a folder name doesn't count).

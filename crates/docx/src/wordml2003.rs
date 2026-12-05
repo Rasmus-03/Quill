@@ -36,6 +36,20 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
     crate::read::read_opened(&convert(bytes)?)
 }
 
+/// Write a bounded text-preserving Word 2003 XML document.
+pub fn write(doc: &Document) -> Vec<u8> {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\"><w:body>",
+    );
+    for paragraph in doc.plain_text(wordcraft_doc::StoryRef::Body).split('\n') {
+        out.push_str("<w:p><w:r><w:t xml:space=\"preserve\">");
+        out.push_str(&crate::xml::esc(paragraph));
+        out.push_str("</w:t></w:r></w:p>");
+    }
+    out.push_str("<w:sectPr/></w:body></w:wordDocument>");
+    out.into_bytes()
+}
+
 /// Parts the converted package gets relationships for.
 const DOC: usize = 0;
 const FOOTNOTES: usize = 1;

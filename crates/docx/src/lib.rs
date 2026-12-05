@@ -27,6 +27,7 @@ pub use crypt::{
 pub use flat::{XmlKind, sniff_xml, write as write_flat};
 pub use read::read;
 pub use smart_art::smart_art_items;
+pub use wordml2003::write as write_wordml2003;
 pub use write::{write, write_as};
 
 /// Largest `.xml` file read as a Word XML document. This matches the

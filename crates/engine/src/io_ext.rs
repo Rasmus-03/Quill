@@ -9,7 +9,7 @@ pub fn open(ext: &str, bytes: &[u8]) -> Option<Result<Document, String>> {
         "doc" | "dot" => Some(wordcraft_docbin::read(bytes).map_err(|e| e.to_string())),
         // Word XML Document (Flat OPC) or Word 2003 XML, told apart by the root element.
         "xml" => Some(wordcraft_docx::read_xml(bytes).map_err(|e| e.to_string())),
-        // HTML, Markdown, ODT, RTF…: pictures fit the text width (see `io::fit_pictures`).
+        // HTML, MHT, Markdown, ODT, RTF…: pictures fit the text width (see `io::fit_pictures`).
         other => wordcraft_formats::import(other, bytes).map(|r| {
             r.map(|mut doc| {
                 crate::io::fit_pictures(&mut doc);
@@ -27,6 +27,7 @@ pub fn save(ext: &str, doc: &Document, opts: &crate::io::ExportOptions) -> Optio
     }
     match ext {
         "xml" => Some(wordcraft_docx::write_flat(doc).map_err(|e| e.to_string())),
+        "wordml" => Some(Ok(wordcraft_docx::write_wordml2003(doc))),
         "png" => Some(render_png(doc, 0, 2.0, opts)),
         "pdf" => {
             let pdf = wordcraft_pdf::PdfOptions { include_markup: opts.markup, comments: opts.markup && opts.comments, ..Default::default() };
