@@ -43,7 +43,7 @@ pub fn dictionary() -> Arc<AffixDict> {
 
 fn load_installed() -> AffixDict {
     let Some((aff, dic)) = crate::hunspell::find(NAMES) else {
-        log::info!("Portuguese spelling: no Hunspell pt_BR dictionary installed");
+        log::debug!("Portuguese spelling: no Hunspell pt_BR dictionary installed");
         return AffixDict::default();
     };
     crate::hunspell::load(&aff, &dic).unwrap_or_else(|e| {
