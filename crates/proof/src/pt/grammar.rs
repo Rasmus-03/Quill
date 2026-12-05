@@ -19,7 +19,7 @@ use crate::{Issue, IssueKind, ProofLang, words};
 /// Words Portuguese repeats on purpose: interjections, onomatopoeia and emphatic doubling.
 const ALLOWED_REPEATS: &[&str] = &[
     "sim", "não", "ora", "olha", "já", "bem", "muito", "vai", "lá", "cá", "aí", "ha", "he", "hi", "oh", "ah", "ai", "ui", "uf", "uxa", "oba", "viva",
-    "psiu", "olá", "tchau", "xau", "adeus", "devagar",
+    "psiu", "olá", "tchau", "xau", "adeus", "devagar", "quase",
 ];
 
 /// Abbreviations written with a final period after which a sentence goes on in lower case
