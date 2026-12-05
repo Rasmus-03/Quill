@@ -67,7 +67,7 @@ impl Collector<'_> {
         if cand.is_empty() || cand == self.input || !self.tested.insert(cand.to_string()) {
             return;
         }
-        let mut words = Vec::new();
+        let mut words = Vec::with_capacity(cand.bytes().filter(|&b| b == b' ').count() + 1);
         let mut cost = cost;
         for part in cand.split(' ') {
             if self.d.contains(part) {
