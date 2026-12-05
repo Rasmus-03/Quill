@@ -76,7 +76,7 @@ impl Category {
 
     /// The category named `name` (case-insensitive).
     pub fn parse(name: &str) -> Option<Category> {
-        Category::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(name.trim()))
+        Category::ALL.iter().copied().find(|c| c.name().eq_ignore_ascii_case(name.trim()))
     }
 }
 
