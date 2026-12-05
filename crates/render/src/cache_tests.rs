@@ -38,7 +38,7 @@ fn media_cache_counts_the_source_bytes_it_holds() {
     let huge = Arc::new(vec![0u8; CACHE_BYTES + 1]);
     c.insert("huge", &huge, None, 0);
     assert!(!c.map.contains_key("huge"));
-    assert_eq!(CACHE_BYTES * 2, 256 * 1024 * 1024, "the image and vector caches share about 256 MB");
+    assert_eq!(CACHE_BYTES * 2, 256 * 1024 * 1024, "the image and vector caches share 256 MB");
 }
 
 /// A wave stroke starting around 1e20 never advanced (`x + step == x`), pushing curves until memory ran out.
