@@ -114,7 +114,7 @@ uma
 
 /// Make [`AFF`]/[`DIC`] the Portuguese dictionary (every test that needs one calls this; they all
 /// install the same one, so tests running in parallel agree).
-pub fn install() {
+pub fn install() -> () {
     let _ = super::install_dictionary(AFF, DIC);
     if let Err(e) = super::install_dictionary(AFF, DIC) {
         panic!("test dictionary: {e}");
