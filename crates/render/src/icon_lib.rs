@@ -27,6 +27,7 @@ use crate::Rendered;
 pub const GRID: f32 = 24.0;
 /// Pen width of stroked parts, in grid units.
 pub const STROKE: f32 = 2.0;
+/// Default icon stroke cap and join style thickness factor.
 
 /// The library's categories, in the order the picker shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
