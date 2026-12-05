@@ -134,7 +134,7 @@ fn map_variants(chars: &[char], alts: &[Vec<char>], i: usize, changes: usize, co
     buf.push(c);
     map_variants(chars, alts, i + 1, changes, cost, buf, out);
     buf.pop();
-    if changes < MAX_MAP_CHANGES {
+    if changes < MAX_MAP_CHANGES && chars.len() - i + changes > MAX_MAP_CHANGES {
         for &a in alts.get(i).map(Vec::as_slice).unwrap_or_default() {
             buf.push(a);
             map_variants(chars, alts, i + 1, changes + 1, cost + map_cost(c, a), buf, out);
