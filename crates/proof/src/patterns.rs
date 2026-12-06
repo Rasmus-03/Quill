@@ -25,7 +25,7 @@ impl Hasher for FxHasher {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        let (chunks, rest) = bytes.as_chunks::<8>();
+        let (chunks, rest) = bytes.as_chunks::<{ std::mem::size_of::<u64>() }>();
         for c in chunks {
             self.write_u64(u64::from_le_bytes(*c));
         }
