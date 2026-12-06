@@ -122,7 +122,7 @@ pub fn load(aff: &Path, dic: &Path) -> Result<AffixDict, String> {
 const ISO_8859_2_HIGH: &str = "\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙";
 
 fn decode_latin2(bytes: &[u8]) -> String {
-    let high: Vec<char> = ISO_8859_2_HIGH.chars().collect();
+    let high: &[char] = &ISO_8859_2_HIGH.chars().collect::<Vec<_>>();
     bytes.iter().map(|&b| if b < 0xa0 { char::from(b) } else { high.get(usize::from(b - 0xa0)).copied().unwrap_or('\u{fffd}') }).collect()
 }
 
