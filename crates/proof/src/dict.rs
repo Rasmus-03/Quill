@@ -73,7 +73,7 @@ impl Dictionary {
             raw.push(b'\n');
             prev = h;
         }
-        miniz_oxide::deflate::compress_to_vec(&raw, 10)
+        miniz_oxide::deflate::compress_to_vec(&raw, 6)
     }
 
     /// Deserialize data written by [`Dictionary::to_bytes`].
