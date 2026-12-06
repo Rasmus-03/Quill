@@ -32,7 +32,7 @@ pub(crate) fn is_letter(c: char) -> bool {
 /// Break points of one lowercase Bulgarian word (char indices; a hyphen goes before that char).
 /// Empty for anything that is not entirely Bulgarian letters.
 pub fn points(word: &[char]) -> Vec<usize> {
-    if word.len() < 2 || !word.iter().all(|&c| is_letter(c)) {
+    if word.len() < 3 || !word.iter().all(|&c| is_letter(c)) {
         return Vec::new();
     }
     let vowels: Vec<usize> = (0..word.len()).filter(|&i| is_vowel(word[i])).collect();
