@@ -34,6 +34,7 @@ impl Dictionary {
         self.masks.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.masks.is_empty()
     }
