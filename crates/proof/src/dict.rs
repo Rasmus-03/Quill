@@ -21,7 +21,7 @@ impl Dictionary {
     pub fn from_entries(mut entries: Vec<(String, u64)>) -> Dictionary {
         entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         entries.dedup_by(|b, a| a.0 == b.0);
-        let mut d = Dictionary { words: String::new(), offs: vec![0], masks: Vec::with_capacity(entries.len()) };
+        let mut d = Dictionary { words: String::with_capacity(entries.iter().map(|(w, _)| w.len()).sum()), offs: vec![0], masks: Vec::with_capacity(entries.len()) };
         for (w, m) in entries {
             d.words.push_str(&w);
             d.offs.push(d.words.len() as u32);
