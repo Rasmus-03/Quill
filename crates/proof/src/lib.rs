@@ -137,7 +137,7 @@ pub fn user_dictionary() -> Vec<String> {
     v
 }
 
-/// Longest custom-dictionary word kept, in characters (mirrors `file.options` validation).
+/// Longest custom-dictionary word kept, in characters.e.options` validation).
 pub const MAX_CUSTOM_WORD_CHARS: usize = 64;
 /// Most custom-dictionary words read from one file (caps a hostile file).
 const MAX_CUSTOM_WORDS: usize = 100_000;
