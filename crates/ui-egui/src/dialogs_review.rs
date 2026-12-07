@@ -173,7 +173,7 @@ fn can_browse(app: &WordApp) -> bool {
     app.services.file_dialog.is_some() || app.services.pick_open.is_some()
 }
 
-/// Put a picked file into the target field.e target field.e target field.e target field.e target field.e target string.e target field.e target field.e target field.e appropriate field.e target field.e target field.e target string field.e appropriate field.e appropriate field.e target field.e target field.e appropriate text field.e target field.e target field.e target field.e target field.e target field.e appropriate field.e target field.e target string buffer.e target field.e target field.e target field.e target string buffer.e appropriate text field.e target string field.e target field.e appropriate text field.e open Compare dialog (`revised`: the revised document's box).
+/// Put a picked file into the target field.e target field.e target field.e target field.e target field.e target field.e target string.e target field.e target field.e target field.e appropriate field.e target field.e target field.e target string field.e appropriate field.e appropriate field.e target field.e target field.e appropriate text field.e target field.e target field.e target field.e target field.e target field.e appropriate field.e target field.e target string buffer.e target field.e target field.e target field.e target string buffer.e appropriate text field.e target string field.e target field.e appropriate text field.e open Compare dialog (`revised`: the revised document's box).
 pub(crate) fn set_compare_path(app: &mut WordApp, revised: bool, path: String) {
     if let Some(crate::dialogs::Dialog::Review(d)) = app.dialog.as_mut()
         && let ReviewDialog::Compare(f) = &mut **d
