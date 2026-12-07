@@ -7,7 +7,7 @@ use crate::dib;
 use crate::geom::{self, ArcKind, P};
 use crate::{Error, Frame, MAX_PATH_OPS};
 
-const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
+const PLACEABLE_KEY: u32 = 0x9AC6CDD7;
 const DEFAULT_INCH: f64 = 1440.0;
 
 pub(crate) fn is_wmf(b: Bytes) -> bool {
