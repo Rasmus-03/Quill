@@ -109,7 +109,7 @@ pub struct CanvasState {
     /// The viewport (the content's visible rect on screen) at the end of last frame; the
     /// drag-select edge auto-scroll decides this frame's scroll from it (#688).
     pub(crate) viewport: Option<egui::Rect>,
-    /// Pages per row last frame; when it changes the caret's page is scrolled back.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck into view.
+    /// Pages per row last frame; when it changes the caret's page is scrolled back.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck.ck into view.
     pub cols: usize,
     /// The comment whose balloon is selected (its text is editable in place, like Word's).
     pub balloon: Option<u32>,
