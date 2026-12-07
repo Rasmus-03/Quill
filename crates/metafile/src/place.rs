@@ -31,7 +31,7 @@ impl Picture {
     /// bottom) removed first: the visible part fills `r`. None for a degenerate size.
     pub fn fit(&self, r: Rect, crop: [f32; 4]) -> Option<Affine> {
         let [cl, ct, cr, cb] = crop.map(|v| if v.is_finite() { f64::from(v.clamp(0.0, 0.95)) } else { 0.0 });
-        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        let (w, h) = (f64::from(self.width).max(0.0), f64::from(self.height).max(0.0));
         let sx = r.width() / (w * (1.0 - cl - cr).max(0.05));
         let sy = r.height() / (h * (1.0 - ct - cb).max(0.05));
         (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0)
