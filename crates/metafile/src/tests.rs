@@ -125,7 +125,7 @@ fn path_segs(item: &Item) -> (&Vec<Seg>, Option<[u8; 4]>, Option<([u8; 4], f32)>
 }
 
 fn close(a: f32, b: f32) -> bool {
-    (a - b).abs() < 1e-3
+    (a - b).abs() < 0.001
 }
 
 #[test]
