@@ -23,7 +23,7 @@ fn cat(parts: Vec<Vec<u8>>) -> Vec<u8> {
 /// One WMF record: size in words, function, parameters (padded to a word boundary).
 fn wrec(func: u16, params: &[u8]) -> Vec<u8> {
     let mut p = params.to_vec();
-    if !p.len().is_multiple_of(2) {
+    if p.len() % 2 != 0 {
         p.push(0);
     }
     let words = ((6 + p.len()) / 2) as u32;
@@ -65,7 +65,7 @@ fn wmf(records: &[Vec<u8>], placeable: Option<[i32; 4]>) -> Vec<u8> {
 /// One EMF record: type, size in bytes (payload padded to 4), payload.
 fn erec(typ: u32, payload: &[u8]) -> Vec<u8> {
     let mut p = payload.to_vec();
-    while !p.len().is_multiple_of(4) {
+    while p.len() % 4 != 0 {
         p.push(0);
     }
     let mut v = typ.to_le_bytes().to_vec();
