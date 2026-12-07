@@ -117,7 +117,7 @@ fn pixel(data: &[u8], row: usize, x: usize, hd: &Header, pal: &[u8], keep_alpha:
         }
         4 => {
             let b = *data.get(row + x / 2)?;
-            palette(pal, usize::from(if x.is_multiple_of(2) { b >> 4 } else { b & 0x0F }))
+            palette(pal, usize::from(if x % 2 == 0 { b >> 4 } else { b & 0x0F }))
         }
         8 => palette(pal, usize::from(*data.get(row + x)?)),
         24 => {
