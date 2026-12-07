@@ -127,8 +127,7 @@ impl Remote {
         Err(last)
     }
 
-    /// The request line; it carries the key when this connection may (looked up once per
-    /// connection).
+    /// Formats the JSON-RPC request line, attaching the control key if needed.
     fn request_line(&mut self, id: u64, method: &str, params: &Value) -> Result<String, String> {
         let mut req = json!({"id": id, "method": method, "params": params});
         if self.send_key {
