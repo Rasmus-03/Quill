@@ -15,13 +15,13 @@ use crate::doc::para::{InlineObject, OBJ};
 use crate::doc::props::{CharProps, Rgb};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
+fn maxima_bin() -> &'static str {
+    "maxima"
+}
+
 /// True when Maxima is on PATH (checked once at startup for a Danish hint).
 pub fn maxima_available() -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join("maxima").is_file() || d.join("maxima.exe").is_file()))
-}
-
-fn maxima_bin() -> &'static str {
-    "maxima"
 }
 
 /// Optional SolveReal package path from the environment (no filesystem
@@ -2344,30 +2344,7 @@ fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
 
 /// Formelsamling: standard formulas grouped by topic (original
 /// selection; the math itself is standard curriculum content).
-fn formulas() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    vec![
-        (
-            "Interest",
-            vec![
-                ("Fremskrivning", "K_n=K_0⋅(1+r)^n"),
-                ("Gennemsnitsrente", "r=(K_n/K_0)^(1/n)-1"),
-                ("Annuitetsopsparing", "A_n=b⋅((1+r)^n-1)/r"),
-                ("Annuity loan (payment)", "y=G⋅r/(1-(1+r)^(-n))"),
-            ],
-        ),
-        ("Quadratic", vec![("Diskriminant", "d=b^2-4⋅a⋅c"), ("Quadratic formula", "x=(-b±√(d))/(2⋅a)")]),
-        (
-            "Geometry",
-            vec![
-                ("Pythagoras", "a^2+b^2=c^2"),
-                ("Cosinusrelation", "c^2=a^2+b^2-2⋅a⋅b⋅cos(C)"),
-                ("Sinusrelation", "a/sin(A)=b/sin(B)"),
-                ("Cirklens ligning", "(x-a)^2+(y-b)^2=r^2"),
-                ("Kuglens ligning", "(x-a)^2+(y-b)^2+(z-c)^2=r^2"),
-            ],
-        ),
-    ]
-}
+use crate::math::formulas::formulas;
 
 /// Formelsamling: ask the UI to show the formula picker.
 fn formler(s: &mut Session, _: &Value) -> CmdResult {
