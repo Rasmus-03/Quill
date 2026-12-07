@@ -80,7 +80,7 @@ fn center(l: f64, t: f64, r: f64, b: f64) -> (f64, f64, f64, f64) {
 /// Cubic pieces along an ellipse from parameter `a0` over signed `sweep` radians. The current point
 /// must already be at `(cx + rx cos a0, cy + ry sin a0)`.
 fn arc(cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, sweep: f64) -> Vec<Op> {
-    let n = ((sweep.abs() / FRAC_PI_2).ceil() as usize).clamp(1, 8);
+    let n = (sweep.abs() / FRAC_PI_2).ceil().clamp(1.0, 8.0) as usize;
     let step = sweep / n as f64;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
     let pt = |t: f64| (cx + rx * t.cos(), cy + ry * t.sin());
