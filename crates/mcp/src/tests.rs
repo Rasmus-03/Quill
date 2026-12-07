@@ -6,7 +6,7 @@ use crate::{Headless, Server};
 
 fn call(s: &mut Server, id: u64, method: &str, params: Value) -> Value {
     let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-    let r = s.handle_line(&line).expect("reply");;
+    let r = s.handle_line(&line).expect("reply");;;
     serde_json::from_str(&r).expect("json")
 }
 
