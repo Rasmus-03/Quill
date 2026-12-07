@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 /// `ui.pointer`, `ui.render`, …). See `wordcraft_ui_egui::control` for the full list.
 pub trait Backend {
     /// Call one method. `Ok` carries the `result`, `Err` the error message.
+    #[allow(dead_code)]
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String>;
     /// True when a real UI is attached (`ui.screenshot`, `ui.click`, dialogs… work).
     fn has_ui(&self) -> bool;
