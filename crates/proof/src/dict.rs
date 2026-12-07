@@ -84,7 +84,7 @@ impl Dictionary {
     pub fn from_bytes(data: &[u8]) -> Result<Dictionary, String> {
         let raw = miniz_oxide::inflate::decompress_to_vec(data).map_err(|e| format!("hyphenation dictionary: inflate failed: {e:?}"))?;
         let body = raw.strip_prefix(MAGIC).ok_or("hyphenation dictionary: bad header")?;
-        let mut d = Dictionary { words: String::with_capacity(body.len()), offs: vec![0], masks: Vec::new() };
+        let mut d = Dictionary { words: String::with_capacity(body.len()), offs: vec![0], masks: Vec::with_capacity(1024) };
         let mut cur: Vec<u8> = Vec::new();
         let mut i = 0;
         while i < body.len() {
