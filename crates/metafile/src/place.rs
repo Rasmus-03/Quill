@@ -6,7 +6,7 @@ use kurbo::{Affine, BezPath, Rect, Shape};
 use crate::{Item, Picture, Seg};
 
 /// Largest bitmap side the renderers draw: within the PDF image limit and the rasteriser's 16-bit sides.
-pub const MAX_BITMAP_SIDE: u32 = 30_000;
+pub const MAX_BITMAP_SIDE: u32 = 30000;
 /// Maximum allowed allocation size for bitmap pixel buffers to protect against huge or corrupted dimensions.
 const MAX_BITMAP_PIXELS: usize = 120_000_000;
 /// Placed coordinates past this (target units) are far off any page; such items are left out.
