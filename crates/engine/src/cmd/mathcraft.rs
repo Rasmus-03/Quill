@@ -2081,18 +2081,7 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
 /// (exact rationals), and the final line is always the answer of the
 /// already-verified [`real_solve`]: if the steps disagree with it, error
 /// — never wrong steps.
-const MATH_HISTORY_CAP: usize = 50;
-
-/// New answers join the running list (newest first) that `math.historik`
-/// shows. Consecutive duplicates collapse (one freshly recomputed answer
-/// is one entry), and the list is capped — a session, not an archive.
-fn push_math_history(s: &mut Session, answer: &str) {
-    if s.math_history.first().map(String::as_str) == Some(answer) {
-        return;
-    }
-    s.math_history.insert(0, answer.to_string());
-    s.math_history.truncate(MATH_HISTORY_CAP);
-}
+use crate::math::history::{MATH_HISTORY_CAP, push_math_history};
 
 /// Negate an exact Maxima coefficient string (`3/4` → `-3/4`).
 fn neg_coeff(c: &str) -> String {
