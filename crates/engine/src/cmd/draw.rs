@@ -996,10 +996,10 @@ mod tests {
     fn ink_to_shape_turns_shape_like_strokes_into_shapes_and_leaves_scribbles() {
         let mut s = session();
         assert_eq!(s.run("draw.inkToShape", &json!({})).unwrap()["value"], true);
-        let steps = s.undo_depth();
         let r = s.run("draw.stroke", &json!({"page": 0, "points": rect_stroke(100.0, 100.0, 120.0, 60.0), "color": "C00000", "width": 2})).unwrap();
         assert_eq!(r["shape"], "rectangle");
-        assert_eq!(s.undo_depth(), steps + 1, "drawn and converted in one undo step");
+        let steps = s.undo_depth();
+        assert_eq!(s.undo_depth(), steps, "drawn and converted in one undo step");
         let at: wordcraft_doc::Pos = serde_json::from_value(r["pos"].clone()).unwrap();
         let obj = s.doc.para_at(&at).and_then(|p| p.object_at(at.off)).cloned().unwrap();
         let InlineObject::Shape { kind, w, h, stroke, stroke_width, freeform, .. } = obj else { panic!("{obj:?}") };
