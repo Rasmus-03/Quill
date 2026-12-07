@@ -7,7 +7,7 @@ use crate::dib::{self, Blend};
 use crate::geom::{self, ArcKind, P};
 use crate::{Error, Frame, MAX_PATH_OPS};
 
-const EMF_SIGNATURE: u32 = 0x464D_4520;
+const EMF_SIGNATURE: u32 = 0x464D4520;
 /// Minimum valid header size for an EMF file.
 const EMF_MIN_HEADER_SIZE: usize = 88;
 /// Hundredths of a millimetre to points.
