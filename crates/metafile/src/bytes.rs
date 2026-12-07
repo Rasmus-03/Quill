@@ -34,7 +34,7 @@ impl<'a> Bytes<'a> {
     }
 
     pub fn f32(&self, off: usize) -> Option<f32> {
-        Some(f32::from_le_bytes(self.arr(off)?))
+        f32::from_le_bytes(self.arr(off)?).into()
     }
 
     /// `n` consecutive (x, y) pairs of 16- or 32-bit signed integers starting at `off`.
