@@ -74,10 +74,7 @@ pub fn has_dictionary() -> bool {
 
 /// Endings Polish adds after an apostrophe to foreign names whose last letter isn't pronounced
 /// (`Kennedy'ego`, `Wilde'a`, `Shakespeare'owi`).
-const APOSTROPHE_ENDINGS: &[&str] = &[
-    "a", "ach", "ami", "e", "ego", "em", "emu", "i", "m", "om", "owi",
-    "owie", "u", "y", "ów", "ą", "ę",
-];
+const APOSTROPHE_ENDINGS: &[&str] = &["a", "ach", "ami", "e", "ego", "em", "emu", "i", "m", "om", "owi", "owie", "u", "y", "ów", "ą", "ę"];
 
 /// Is `c` a letter of the Latin script (the only one the Polish dictionary covers)?
 fn is_latin_letter(c: char) -> bool {

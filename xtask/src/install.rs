@@ -272,7 +272,6 @@ fn remove_hooks(root: &Path) -> Result<String, String> {
     Ok(if removed.is_empty() { "no hooks were there".into() } else { format!("hooks removed: {}", removed.join(", ")) })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::codesign_command;

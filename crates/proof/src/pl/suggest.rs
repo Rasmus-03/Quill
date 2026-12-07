@@ -30,9 +30,8 @@ const LEADING_WORDS: &[&str] = &[
     "nade",
 ];
 /// Short words often run into the one before (`kocham cię`, `daj mi`, `bałem się`).
-const TRAILING_WORDS: &[&str] = &[
-    "się", "cię", "mi", "mu", "ci", "go", "ją", "je", "nam", "wam", "im", "by", "że", "no", "mnie", "tobie", "jej", "ich",
-];
+const TRAILING_WORDS: &[&str] =
+    &["się", "cię", "mi", "mu", "ci", "go", "ją", "je", "nam", "wam", "im", "by", "że", "no", "mnie", "tobie", "jej", "ich"];
 const MAX_LETTERS: usize = 40;
 const MAX_MAP_CHANGES: usize = 4;
 const MAX_MAP_VARIANTS: usize = 4096;
