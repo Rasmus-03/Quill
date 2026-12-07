@@ -106,7 +106,7 @@ impl Remote {
         })
     }
 
-    fn reconnect(&mut self) -> std::io::Result<()> {
+    pub fn reconnect(&mut self) -> std::io::Result<()> {
         self.conn = None;
         self.key = None;
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
