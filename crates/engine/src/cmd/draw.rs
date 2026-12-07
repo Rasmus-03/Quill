@@ -26,6 +26,7 @@ use super::equation::insert_nodes_as_equation;
 use super::equation_ink;
 use super::ink_shape::{InkShape, recognise};
 use super::pos_json;
+use crate::Selection;
 use crate::{CmdError, CmdResult, CommandSpec, Session, p};
 
 /// What dragging on the page does (Draw tab).
@@ -213,14 +214,27 @@ fn ink_to_math(s: &mut Session, v: &Value) -> CmdResult {
     }
     let lasso_items = lasso_selection(s).map(|l| l.items.clone()).unwrap_or_default();
     let mut converted = 0u32;
+    // `insert_nodes_as_equation` deletes the current text selection before inserting the
+    // equation; point it at the stroke's glyph (the lasso selection is separate from
+    // `s.sel`), convert, and restore the selection at the end.
+    let saved_sel = s.sel.clone();
     for pos in lasso_items {
+        s.sel = Selection::caret(pos.clone());
+        // The equation replaces the stroke: the glyph at `pos` must go first, like
+        // `draw.lassoDelete` and `draw.convertInk` drop their object.
         if let Some(first_path) = ink_points_at(s, &pos)
-            && let Some((nodes, display)) = equation_ink::build_ink_equation(&first_path)
+            && let Some((nodes, _)) = equation_ink::build_ink_equation(&first_path)
         {
-            insert_nodes_as_equation(s, nodes, &json!({"display": display, "edit": false}))?;
+            if let Some(obj) = s.doc.para_at(&pos).and_then(|p| p.object_at(pos.off))
+                && obj.ink().is_some()
+            {
+                delete_object(s, &pos)?;
+            }
+            insert_nodes_as_equation(s, nodes, &json!({"display": false, "edit": false}))?;
             converted += 1;
         }
     }
+    s.sel = saved_sel;
     if converted == 0 {
         s.view.draw.ink_to_math = !s.view.draw.ink_to_math;
         return Ok(json!({"value": s.view.draw.ink_to_math}));
@@ -271,6 +285,8 @@ pub fn specs() -> Vec<CommandSpec> {
             r#"{"page": n, "points": [[x, y], …] (page points, at most 5000), "tool"?: "pen|pencil|highlighter", "color"?: "RRGGBB", "width"?: pt}"#,
         ),
         CommandSpec::new("draw.erase", "Erase Ink", "Draw › Tools", erase).params(r#"{"page": n, "x": pt, "y": pt}"#),
+        CommandSpec::new("draw.inkToMath", "Ink to Math", "Draw › Convert", |s: &mut Session, v: &Value| ink_to_math(s, v))
+            .params(r#"{"value"?: bool}  (no value: convert the lasso-selected strokes to an equation; false turns it off)"#),
         CommandSpec::new("draw.inkToShape", "Ink to Shape", "Draw › Convert", |s, v| {
             if let Some(on) = p::bool(v, "value") {
                 s.view.draw.ink_to_shape = on;
@@ -286,9 +302,6 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .params(r#"{"value"?: bool}  (no value: convert the lasso-selected strokes, or turn Ink to Shape on or off)"#)
         .pure(),
-                CommandSpec::new("draw.inkToMath", "Ink to Math", "Draw › Convert", |s: &mut Session, v: &Value| ink_to_math(s, v))
-            .params(r#"{"value"?: bool}  (no value: convert the lasso-selected strokes to an equation; false turns it off)"#)
-            .pure(),
         CommandSpec::new("draw.convertInk", "Convert to Shapes", "Draw › Convert", convert_selection),
         CommandSpec::new("draw.replay", "Ink Replay", "Draw › Replay", replay)
             .params(r#"{"value"?: bool}  (starts or stops Ink Replay; returns the strokes in the order they were drawn)"#)
@@ -1022,6 +1035,70 @@ mod tests {
         assert_eq!(r["converted"][0]["shape"], "ellipse");
         assert_eq!(ink(&s).len(), 1);
         assert!(!s.view.draw.ink_to_shape, "converting the selection doesn't turn the mode on");
+    }
+
+    #[test]
+    fn ink_to_math_turns_lasso_selected_strokes_into_editable_equations() {
+        let mut s = session();
+        // Pure mode switch: no ink selected, just turns the flag on and reports it, but no equation.
+        assert_eq!(s.run("draw.inkToMath", &json!({})).unwrap()["value"], true);
+        // A clean pen stroke is a recognised shape; with Ink to Shape off it stays ink.
+        s.run("draw.stroke", &json!({"page": 0, "points": rect_stroke(100.0, 100.0, 120.0, 60.0), "color": "C00000", "width": 2})).unwrap();
+        assert_eq!(ink(&s).len(), 1);
+        let steps = s.undo_depth();
+        // Lasso the stroke; the stroke's frame is x 99..219, y 99..159, so a loop fully
+        // around it stays inside the page.
+        let l = s.run("draw.lasso", &json!({"page": 0, "points": [[90, 90], [230, 90], [230, 170], [90, 170]]})).unwrap();
+        assert_eq!(l["count"], 1, "{l:?}");
+        let r = s.run("draw.inkToMath", &json!({})).unwrap();
+        assert_eq!(r, json!({"converted": 1, "value": true}));
+        assert_eq!(s.undo_depth(), steps + 1, "conversion is one undo step");
+        // Exactly one equation replaced the stroke; it is editable.
+        let objs = ink(&s);
+        assert_eq!(objs.len(), 0, "{objs:?}");
+        // The stroke was converted to an equation: one equation, editable.
+        let eqs: Vec<_> = s
+            .doc
+            .body
+            .iter()
+            .filter_map(|b| b.as_para())
+            .flat_map(|p| p.objects.iter())
+            .filter(|o| matches!(o, InlineObject::Equation { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(eqs.len(), 1, "{eqs:?}");
+        let InlineObject::Equation { ref math, display, .. } = eqs[0] else { panic!("{eqs:?}") };
+        assert!(!math.nodes.is_empty(), "the equation holds the stroke's fit (one node for a rectangle)");
+        assert_eq!(math.nodes.len(), 1, "{math:?}");
+        let wordcraft_doc::math::MNode::Frac { num, den, .. } = &math.nodes[0] else { panic!("{math:?}") };
+        assert_eq!((num.len(), den.len()), (1, 1), "{num:?}, {den:?}");
+        let wordcraft_doc::math::MNode::Script { base: num_base, sup: num_sup, .. } = &num[0] else { panic!("{num:?}") };
+        let wordcraft_doc::math::MNode::Script { base: den_base, sup: den_sup, .. } = &den[0] else { panic!("{den:?}") };
+        assert_eq!((num_base.len(), den_base.len()), (1, 1), "{num:?}, {den:?}");
+        let wordcraft_doc::math::MNode::Run(num_base_run) = &num_base[0] else { panic!("{num:?}") };
+        let wordcraft_doc::math::MNode::Run(den_base_run) = &den_base[0] else { panic!("{den:?}") };
+        assert_eq!(num_base_run.text, "a", "{num:?}");
+        assert_eq!(den_base_run.text, "a", "{den:?}");
+        let wordcraft_doc::math::MNode::Run(num_sup_run) = &num_sup[0] else { panic!("{num:?}") };
+        let wordcraft_doc::math::MNode::Run(den_sup_run) = &den_sup[0] else { panic!("{den:?}") };
+        assert_eq!(num_sup_run.text, "100", "{num:?}");
+        assert_eq!(den_sup_run.text, "100", "{den:?}");
+        assert!(!display, "an inline equation, not a display one");
+        // The mode is on so a second selection would convert again; undo restores the stroke.
+        // Before undo: the conversion replaced the stroke with an equation (one undo step).
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(ink(&s).len(), 1, "{:?} after undo", ink(&s));
+        let eqs: Vec<_> = s
+            .doc
+            .body
+            .iter()
+            .filter_map(|b| b.as_para())
+            .flat_map(|p| p.objects.iter())
+            .filter(|o| matches!(o, InlineObject::Equation { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(eqs.len(), 0, "{eqs:?}");
+        assert!(s.view.draw.ink_to_math, "the mode stays on after a successful conversion");
     }
 
     #[test]
