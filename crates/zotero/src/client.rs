@@ -32,6 +32,7 @@ pub enum Command {
 }
 
 impl Command {
+    /// Every command, in the order the picker shows them.
     pub const ALL: [Command; 6] =
         [Command::AddEditCitation, Command::AddEditBibliography, Command::AddNote, Command::Refresh, Command::RemoveCodes, Command::SetDocPrefs];
 
@@ -56,6 +57,7 @@ impl Command {
 /// Connection settings.
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// Where Zotero's integration server listens.
     pub addr: SocketAddr,
     /// How long to wait for Zotero to accept the connection.
     pub connect_timeout: Duration,

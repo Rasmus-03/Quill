@@ -101,7 +101,7 @@ ten
 
 /// Make [`AFF`]/[`DIC`] the Polish dictionary (every test that needs one calls this; they all
 /// install the same one, so tests running in parallel agree).
-pub fn install() -> () {
+pub fn install() {
     if let Err(e) = super::install_dictionary(AFF, DIC) {
         panic!("test dictionary: {e}");
     }

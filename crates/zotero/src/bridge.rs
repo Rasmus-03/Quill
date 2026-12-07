@@ -127,6 +127,7 @@ fn twips(v: i64) -> f32 {
 }
 
 impl Bridge {
+    /// A bridge with no fields yet.
     pub fn new() -> Bridge {
         Bridge::default()
     }

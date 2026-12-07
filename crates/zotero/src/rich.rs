@@ -82,7 +82,7 @@ pub fn fragment(text: &str, rich: bool, base: &CharProps) -> Fragment {
     } else {
         plain(text, base)
     };
-    while paras.len() > 1 && paras.last().map_or(false, |p| p.text.trim().is_empty()) {
+    while paras.len() > 1 && paras.last().is_some_and(|p| p.text.trim().is_empty()) {
         paras.pop();
     }
     if paras.is_empty() {
