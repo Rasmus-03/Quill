@@ -1,7 +1,8 @@
-//! WordCraft reader for the Word 97-2003 binary file format (`.doc`, [MS-DOC]).
+//! WordCraft reader and writer for the Word 97-2003 binary file format (`.doc`, [MS-DOC]).
 //!
-//! [`read`] turns the bytes of a `.doc` file into a [`wordcraft_doc::Document`]. There is no
-//! writer: saving always goes through the other formats. The reader is written from the public
+//! [`read`] turns the bytes of a `.doc` file into a [`wordcraft_doc::Document`]; [`write`] turns
+//! a document back into a Word 97 `.doc` (text and paragraph breaks; direct formatting and the
+//! other stories are not written yet). The reader is written from the public
 //! specification ([MS-DOC], Word (.doc) Binary File Format, Microsoft Open Specifications) and,
 //! like every WordCraft parser, is lenient by design (unknown structures are skipped, bad numbers
 //! fall back to defaults) and bounded (stream sizes, piece counts and property counts are
@@ -21,6 +22,9 @@ mod sections;
 mod sprm;
 mod stsh;
 mod table;
+mod write;
+
+pub use write::{write, write_as};
 
 use std::io::{Read, Seek};
 

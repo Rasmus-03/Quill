@@ -26,6 +26,8 @@ pub fn save(ext: &str, doc: &Document, opts: &crate::io::ExportOptions) -> Optio
         return Some(wordcraft_docx::write_as(doc, flavor).map_err(|e| e.to_string()));
     }
     match ext {
+        // Word 97-2003 binary: text and paragraphs; .dot sets the template flag.
+        "doc" | "dot" => Some(wordcraft_docbin::write_as(doc, ext == "dot").map_err(|e| e.to_string())),
         "xml" => Some(wordcraft_docx::write_flat(doc).map_err(|e| e.to_string())),
         "png" => Some(render_png(doc, 0, 2.0, opts)),
         "pdf" => {

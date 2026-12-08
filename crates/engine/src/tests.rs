@@ -26,6 +26,17 @@ fn doc_extension_dispatches_to_docbin() {
 }
 
 #[test]
+fn doc_save_writes_a_file_the_reader_opens() {
+    // Gap #14: a .doc can be written now (text and paragraph breaks), and the result reopens.
+    let mut s = s();
+    run(&mut s, "document.setText", json!({"text": "First paragraph.\nSecond — 日本語"}));
+    let bytes = crate::io::save_bytes("x.doc", &s.doc).unwrap();
+    assert!(bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]), "an OLE2 compound file");
+    let back = crate::io::open_bytes("x.doc", &bytes).unwrap();
+    assert_eq!(back.plain_text(StoryRef::Body), s.doc.plain_text(StoryRef::Body));
+}
+
+#[test]
 fn txt_open_decodes_windows_1252_and_unmarked_utf16() {
     // #433: the TXT open path sniffs encodings like the formats importer.
     let open = |b: &[u8]| crate::io::open_bytes("x.txt", b).unwrap().plain_text(StoryRef::Body);
