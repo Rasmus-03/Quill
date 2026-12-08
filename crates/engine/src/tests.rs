@@ -91,12 +91,18 @@ fn word_default_shortcuts_resolve() {
     assert_eq!(id(cmd::mac_or("Ctrl+Q", "Mod+Q")), Some("para.reset"));
     assert_eq!(id(cmd::mac_or("Ctrl+Space", "Mod+Space")), Some("format.resetChar"));
     assert_eq!(id(cmd::mac_or("Ctrl+Shift+D", "Alt+Shift+D")), Some("insert.dateField"));
+    assert_eq!(id("Alt+F8"), Some("tools.macros"));
+    assert_eq!(id("Alt+F10"), Some("arrange.selectionPane"));
+    assert_eq!(id("Shift+F4"), Some("edit.findNext"));
+    assert_eq!(id(cmd::mac_or("Shift+F5", "Ctrl+Alt+Z")), Some("edit.goBack"));
     if cfg!(target_os = "macos") {
         assert_eq!(id("Mod+Shift+G"), Some("edit.findPrevious"));
     } else {
         assert_eq!(id("Mod+Shift+G"), Some("review.wordCount"));
         assert_eq!(id("Mod+Alt+C"), Some("text.copyright"));
+        assert_eq!(id("Mod+Alt+E"), Some("text.euro"));
         assert_eq!(id("Mod+Alt+H"), Some("format.highlight"));
+        assert_eq!(id("Alt+5"), Some("table.selectTable"));
     }
     assert_eq!(id("Mod+PageUp"), Some("edit.findPrevious"));
 }

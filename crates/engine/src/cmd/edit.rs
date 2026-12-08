@@ -106,7 +106,8 @@ pub fn specs() -> Vec<CommandSpec> {
             read_opts(s, v);
             step(s, 1)
         })
-        .key("Mod+G / F3 / Mod+PageDown")
+        // Shift+F4 repeats the last find, as in Word.
+        .key("Mod+G / F3 / Mod+PageDown / Shift+F4")
         .params(r#"{"text"?: string, "matchCase"?: bool, "wholeWord"?: bool, "regex"?: bool}"#)
         .pure(),
         CommandSpec::new("edit.findPrevious", "Find Previous", "Home › Editing › Find", |s, v| {
@@ -143,7 +144,8 @@ pub fn specs() -> Vec<CommandSpec> {
             s.goal_x = None;
             sel_result(s)
         })
-        .key("Shift+F5")
+        // Shift+F5 everywhere; Word for Windows also has Ctrl+Alt+Z.
+        .key(super::mac_or("Shift+F5", "Shift+F5 / Ctrl+Alt+Z"))
         .pure(),
         CommandSpec::new("edit.formatPainter", "Format Painter", "Home › Clipboard", painter).params(r#"{"sticky"?: bool}"#).pure(),
         CommandSpec::new("edit.copyFormat", "Copy Formatting", "Home › Clipboard", |s, _| {
