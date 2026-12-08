@@ -41,6 +41,7 @@ pub mod references;
 pub mod review;
 pub mod smart_art;
 pub mod speech;
+pub mod statistics;
 pub mod table;
 pub mod table_draw;
 pub mod table_mouse;
@@ -106,6 +107,7 @@ pub fn registry() -> Registry {
     v.extend(templates::specs());
     v.extend(protect::specs());
     v.extend(speech::specs());
+    v.extend(statistics::specs());
     v.extend(controls::specs());
     Registry::new(v)
 }

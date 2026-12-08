@@ -2841,7 +2841,7 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
     ("Units", &["math.enhed", "math.numeric"]),
     ("LaTeX", &["math.latex"]),
     ("Matrix", &["math.determinant", "math.invers", "math.egenvaerdier", "math.ligningssystem"]),
-    ("Statistics", &["math.middel", "math.spredning"]),
+    ("Statistics", &["math.deskriptiv", "math.middel", "math.spredning"]),
     ("Calculus", &["math.diff", "math.integrate", "math.graense", "math.taylor"]),
     ("Formulas", &["math.formler", "math.gem"]),
     ("Graph", &["math.graf"]),
@@ -3017,6 +3017,18 @@ mod tests {
         run(&mut s, "text.insert", json!({"text": "x", "raw": true}));
         let err = s.run("math.isoler", &json!({})).unwrap_err();
         assert!(err.to_string().contains("Place the cursor in an equation"));
+    }
+
+    #[test]
+    fn deskriptiv_runs_without_maxima() {
+        let mut s = s();
+        let r = run(&mut s, "math.deskriptiv", json!({"values": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}));
+        assert_eq!(r["n"], 6);
+        assert!((r["mean"].as_f64().unwrap() - 3.5).abs() < 1e-9);
+        assert!((r["std"].as_f64().unwrap() - 3.5_f64.sqrt()).abs() < 1e-9);
+        // Empty input is refused, not a crash.
+        let err = s.run("math.deskriptiv", &json!({"values": []})).unwrap_err();
+        assert!(err.to_string().contains("empty"));
     }
 
     #[test]
