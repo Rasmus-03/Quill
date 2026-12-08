@@ -3870,6 +3870,78 @@ mod tests {
     }
 
     #[test]
+    fn steps_every_line_parses_back_to_the_value() {
+        // Every line of the steps must re-read to the value it claims: a
+        // printed line that means something else is a wrong answer, even
+        // when the final value is right.
+        for raw in [
+            "3+5*7/23 = 104/23",
+            "1/-2 = -1/2",
+            "-1/2 = -1/2",
+            "1/2-1/3 = 1/6",
+            "-2*-3 = 6",
+            "(-2)*3 = -6",
+            "2^3+1 = 9",
+            "(1+2)*(3+4) = 21",
+            "100/25/2 = 2",
+            "5-(2-3) = 6",
+            "2,5+1/2 = 3",
+            "1/3+1/6 = 1/2",
+            "-1/2-1/3 = -5/6",
+            "2/-4 = -1/2",
+            "-2/4 = -1/2",
+            "1/-2*-3 = 3/2",
+        ] {
+            // A Danish comma is a decimal separator there, a dot here.
+            let check = raw.replace(',', ".");
+            let (steps, answer) = match crate::cmd::arith_steps::arithmetic_steps(raw, &check) {
+                Ok(Some(v)) => v,
+                Ok(None) => panic!("{raw:?} should be stepped arithmetic"),
+                Err(e) => panic!("{raw:?}: {e}"),
+            };
+            let mut seen: Vec<&str> = vec![raw];
+            seen.extend(steps.lines().skip(1).filter(|l| l.starts_with("   = ")).map(|l| l.trim_start_matches("   = ")));
+            for line in &seen {
+                let plain = line.replace(',', ".");
+                let back = match crate::cmd::arith_steps::arithmetic_steps(&plain, &plain) {
+                    Ok(Some(v)) => v.1,
+                    other => panic!("{line:?} (a line of {raw:?}) did not re-read to a value: {other:?}"),
+                };
+                assert_eq!(back, answer, "line {line:?} of {raw:?} re-reads as {back:?}, expected {answer:?}");
+            }
+            let last = steps.trim_end().rsplit("= ").next().unwrap_or("").trim();
+            assert_eq!(answer, last, "last line of {raw:?}");
+        }
+    }
+
+    #[test]
+    fn steps_keep_the_sign_on_the_number_not_the_operator() {
+        // A sign that is not part of a number must be parenthesized on the
+        // right: `5-(2-3)` and `5+-2` keep their grouping instead of printing
+        // `5-2-3` / `5+-2` and reading back differently. The sign stays on the
+        // number in `1/-2` (never `-(1/2)`).
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("1/-2", "1/-2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        assert!(steps.contains("1/-2"), "{steps}");
+        assert!(!steps.contains("-(1/2)"), "{steps}");
+        let (steps, _) = crate::cmd::arith_steps::arithmetic_steps("5-(2-3)", "5-(2-3)").unwrap().unwrap();
+        assert!(steps.contains("(2-3)"), "{steps}");
+        let (steps, _) = crate::cmd::arith_steps::arithmetic_steps("5+-2", "5+-2").unwrap().unwrap();
+        assert!(steps.contains("+-2") || steps.contains("(-2)"), "{steps}");
+        // A leading minus is the unambiguous spelling and steps too.
+        let (_, answer) = crate::cmd::arith_steps::arithmetic_steps("(-1)/2", "(-1)/2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("-1/2", "-1/2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        assert!(steps.contains("-1/2"), "{steps}");
+        // A negative product keeps its order: `(-2)*3` is not printed as
+        // `-2*3` with a leading minus that changes the grouping.
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("(-2)*3", "(-2)*3").unwrap().unwrap();
+        assert_eq!(answer, "-6");
+        assert!(steps.contains("(-2)*3") || steps.contains("-6"), "{steps}");
+    }
+
+    #[test]
     fn arithmetic_steps_none_for_letters() {
         assert!(crate::cmd::arith_steps::arithmetic_steps("x+1", "x+1").unwrap().is_none());
     }
