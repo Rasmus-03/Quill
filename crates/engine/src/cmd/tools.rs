@@ -1472,7 +1472,7 @@ fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
             if text.is_empty() {
                 return Err(CmdError::Params("text to rewrite is empty".into()));
             }
-            format!("{}", text.replace("  ", " "))
+            text.replace("  ", " ")
         }
         _ => {
             let Some(text) = input else { return Err(CmdError::Params("select text or provide `text` to summarize".into())) };
@@ -1618,6 +1618,7 @@ mod tests {
         assert_eq!(result["text"], "Draft placeholder: a welcome note.");
     }
 
+    #[test]
     fn dictation_inserts_transcript_and_handles_empty() {
         let mut s = Session::new(Document::new());
         s.dictate.available = true;

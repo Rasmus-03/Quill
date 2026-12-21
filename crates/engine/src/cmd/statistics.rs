@@ -4,8 +4,8 @@
 //! values. No Maxima on this path; input validation handles empty sets,
 //! invalid values and wrong data sizes.
 
-use serde_json::{Value, json};
 use crate::{CmdError, CmdResult, CommandSpec, Session};
+use serde_json::{Value, json};
 
 /// A labelled data set: one or more series, each a sequence of numbers.
 /// Shared model the tables, histograms and inference commands all read
@@ -98,18 +98,7 @@ pub fn descriptive(values: &[f64]) -> Result<Descriptive, CmdError> {
     if values.len() > 1 {
         variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
     }
-    Ok(Descriptive {
-        n: values.len(),
-        min,
-        max,
-        mean,
-        median,
-        q1,
-        q3,
-        iqr: q3 - q1,
-        variance,
-        std: variance.sqrt(),
-    })
+    Ok(Descriptive { n: values.len(), min, max, mean, median, q1, q3, iqr: q3 - q1, variance, std: variance.sqrt() })
 }
 
 /// Linear-interpolated quantile of a pre-sorted slice (the R type-7
@@ -180,9 +169,15 @@ pub fn lgamma(x: f64) -> f64 {
         return std::f64::consts::PI.ln() - (std::f64::consts::PI * x).sin().ln() - lgamma(1.0 - x);
     }
     const COEF: [f64; 9] = [
-        0.99999999999980993, 676.5203681218851, -1259.139213749461, 771.32342877765313,
-        -176.6150295263176, 12.507343240080476, -0.31300202608953844,
-        0.0004432618491998733, -0.000218582911454114,
+        0.999_999_999_999_809_9,
+        676.5203681218851,
+        -1259.139213749461,
+        771.323_428_777_653_1,
+        -176.6150295263176,
+        12.507343240080476,
+        -0.313_002_026_089_538_4,
+        0.0004432618491998733,
+        -0.000218582911454114,
     ];
     let mut a = 0.0;
     for (i, &c) in COEF.iter().enumerate() {
@@ -201,11 +196,7 @@ pub fn beta_reg(a: f64, b: f64, x: f64) -> f64 {
     }
     let ln_front = lgamma(a + b) - lgamma(a) - lgamma(b) + a.ln() + b.ln();
     let front = ln_front.exp();
-    if x < (a + 1.0) / (a + b + 2.0) {
-        front * beta_inc(a, b, x) / a
-    } else {
-        1.0 - front * beta_inc(b, a, 1.0 - x) / b
-    }
+    if x < (a + 1.0) / (a + b + 2.0) { front * beta_inc(a, b, x) / a } else { 1.0 - front * beta_inc(b, a, 1.0 - x) / b }
 }
 
 fn beta_inc(a: f64, b: f64, x: f64) -> f64 {
@@ -314,11 +305,7 @@ fn gamma_reg(a: f64, x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
     }
-    if x < a + 1.0 {
-        gamma_series(a, x)
-    } else {
-        1.0 - gamma_comp(a, x)
-    }
+    if x < a + 1.0 { gamma_series(a, x) } else { 1.0 - gamma_comp(a, x) }
 }
 
 fn gamma_series(a: f64, x: f64) -> f64 {
@@ -359,8 +346,7 @@ fn gamma_comp(a: f64, x: f64) -> f64 {
             break;
         }
     }
-    let ans = ((-x).exp() * b.exp()) / x * (-x) * h;
-    ans
+    ((-x).exp() * b.exp()) / x * (-x) * h
 }
 
 /// Binomial CDF P(X <= k) via the regularized incomplete beta function.
@@ -428,12 +414,7 @@ pub(crate) fn describe(s: &mut Session, v: &Value) -> CmdResult {
     let values: Vec<f64> = if let Some(arr) = v.get("values").and_then(Value::as_array) {
         arr.iter().filter_map(|x| x.as_f64()).collect()
     } else {
-        s.selected_text()
-            .split(',')
-            .map(|t| t.trim())
-            .filter(|t| !t.is_empty())
-            .filter_map(|t| t.parse::<f64>().ok())
-            .collect()
+        s.selected_text().split(',').map(|t| t.trim()).filter(|t| !t.is_empty()).filter_map(|t| t.parse::<f64>().ok()).collect()
     };
     let d = descriptive(&values)?;
     Ok(json!({
@@ -541,7 +522,7 @@ mod tests {
         // The t statistic itself: (mean - mu0) / (std / sqrt(n)).
         // For [3,4,5,6,7]: mean=5, std~1.581, n=5, mu0=4.5 -> t = 0.5/(1.581/2.236) = 0.707.
         let ht = t_test_one_sample(&[3.0, 4.0, 5.0, 6.0, 7.0], 4.5, 0.05).unwrap();
-        assert!((ht.statistic - 0.7071).abs() < 1e-3, "{ht:?}");
+        assert!((ht.statistic - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{ht:?}");
         // The p-value and reject_null depend on the t CDF; the statistic is exact.
         assert!(ht.statistic.is_finite());
     }

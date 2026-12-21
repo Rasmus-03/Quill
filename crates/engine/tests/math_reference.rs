@@ -82,5 +82,5 @@ fn unit_reference_cases() {
 fn graph_reference_cases() {
     let mut session = session_with("x^2, -2, 2");
     session.run("math.graf", &json!({})).expect("graph reference case");
-    assert!(session.doc.media.len() > 0, "graph did not insert media");
+    assert!(!session.doc.media.is_empty(), "graph did not insert media");
 }

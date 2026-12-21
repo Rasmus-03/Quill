@@ -171,23 +171,6 @@ fn read_line_spacing(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"spacing": spacing}))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use wordcraft_doc::Document;
-
-    #[test]
-    fn window_view_commands_update_state() {
-        let mut s = Session::new(Document::new());
-        assert_eq!(s.run("view.sideBySide", &json!({"value": true})).unwrap()["value"], true);
-        assert_eq!(s.run("view.syncScroll", &json!({"value": true})).unwrap()["value"], true);
-        assert_eq!(s.run("view.arrangeAll", &json!({})).unwrap()["arranged"], true);
-        assert!(s.view.side_by_side && s.view.synchronous_scrolling && s.view.arrange_all);
-        s.run("view.switchWindows", &json!({})).unwrap();
-        assert_eq!(s.ui_requests.last().and_then(|v| v.get("open")).and_then(Value::as_str), Some("switchWindows"));
-    }
-}
-
 fn zoom(s: &mut Session, v: &Value) -> CmdResult {
     match v.get("value") {
         Some(Value::String(f)) if ["pageWidth", "onePage", "multiplePages", "textWidth"].contains(&f.as_str()) => {
@@ -209,4 +192,21 @@ fn zoom(s: &mut Session, v: &Value) -> CmdResult {
         }
     }
     Ok(json!({"zoom": s.view.zoom, "fit": s.view.fit}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wordcraft_doc::Document;
+
+    #[test]
+    fn window_view_commands_update_state() {
+        let mut s = Session::new(Document::new());
+        assert_eq!(s.run("view.sideBySide", &json!({"value": true})).unwrap()["value"], true);
+        assert_eq!(s.run("view.syncScroll", &json!({"value": true})).unwrap()["value"], true);
+        assert_eq!(s.run("view.arrangeAll", &json!({})).unwrap()["arranged"], true);
+        assert!(s.view.side_by_side && s.view.synchronous_scrolling && s.view.arrange_all);
+        s.run("view.switchWindows", &json!({})).unwrap();
+        assert_eq!(s.ui_requests.last().and_then(|v| v.get("open")).and_then(Value::as_str), Some("switchWindows"));
+    }
 }
