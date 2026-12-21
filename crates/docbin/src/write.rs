@@ -63,7 +63,7 @@ fn body_text(doc: &Document) -> String {
     for block in &doc.body {
         match &**block {
             Block::Para(p) => {
-                out.push_str(&para_text(p));
+                out.push_str(&p.plain_text());
                 out.push('\r');
             }
             Block::Table(t) => {
@@ -90,23 +90,12 @@ fn body_text(doc: &Document) -> String {
     out
 }
 
-fn para_text(p: &wordcraft_doc::Paragraph) -> String {
-    p.text
-        .chars()
-        .map(|c| match c {
-            '\u{000C}' => '\x0C',
-            '\u{000E}' => '\x0E',
-            _ => c,
-        })
-        .collect()
-}
-
 /// Flatten nested blocks (a table cell may hold tables) to text separated by paragraph marks.
 fn text_of(blocks: &[std::sync::Arc<Block>], out: &mut String) {
     for block in blocks {
         match &**block {
             Block::Para(p) => {
-                out.push_str(&para_text(p));
+                out.push_str(&p.plain_text());
                 out.push('\r');
             }
             Block::Table(t) => {
@@ -171,6 +160,7 @@ fn compound(streams: &[(&str, &[u8])]) -> Result<Vec<u8>, DocbinError> {
 mod tests {
     use std::sync::Arc;
 
+    use wordcraft_doc::para::{InlineObject, OBJ};
     use wordcraft_doc::props::CharProps;
     use wordcraft_doc::{Block, Document, Paragraph, StoryRef};
 
@@ -223,5 +213,16 @@ mod tests {
         d.body = vec![Arc::new(Block::Para(p))];
         let back = crate::read(&write(&d).unwrap()).unwrap();
         assert_eq!(back.plain_text(StoryRef::Body), "Before\u{000C}After\u{000E}End");
+    }
+
+    #[test]
+    fn inline_field_text_round_trips_as_plain_text() {
+        let mut p = Paragraph::with_text("Page ", CharProps::default());
+        p.text.push(OBJ);
+        p.objects.push(InlineObject::Field { instr: "PAGE".into(), result: "7".into(), locked: false, code: false });
+        let mut d = Document::new();
+        d.body = vec![Arc::new(Block::Para(p))];
+        let back = crate::read(&write(&d).unwrap()).unwrap();
+        assert_eq!(back.plain_text(StoryRef::Body), "Page 7");
     }
 }
