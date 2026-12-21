@@ -2638,10 +2638,10 @@ fn plain_number_list(expr: &str) -> Option<Vec<f64>> {
 }
 
 fn format_stat_value(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e15 {
-        return format!("{}", value as i64);
+    if value == 0.0 {
+        return "0".to_string();
     }
-    format!("{value:.10}").trim_end_matches('0').trim_end_matches('.').to_string()
+    value.to_string()
 }
 
 /// Middel/spredning: plain numeric lists use the local statistics module
@@ -2959,6 +2959,15 @@ mod tests {
         select_all(&mut s, "[1, 2, 3, 4]");
         run(&mut s, "math.middel", json!({}));
         assert!(text(&s).contains("2.5"), "got {}", text(&s));
+    }
+
+    #[test]
+    fn middel_keeps_small_values() {
+        let mut s = s();
+        select_all(&mut s, "[0.00000000001, 0.00000000003]");
+        run(&mut s, "math.middel", json!({}));
+        let out = text(&s);
+        assert!(out.contains("0.00000000002") || out.contains("2e-11"), "got {out}");
     }
 
     #[test]

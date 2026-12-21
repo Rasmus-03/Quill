@@ -19,7 +19,7 @@ The ignored checks are not silently counted as ordinary coverage:
 | Units | `unit_reference_cases` | Maxima process and `ezunits` package | Math reference checks |
 | Graphs | `graph_reference_cases` | Maxima process and image generation | Math reference checks |
 
-`statistics_reference_cases` is not ignored and runs in `Tests (engine integration)`; it covers the local statistics path for plain numeric lists. The existing ignored tests in `mathcraft.rs` and `mathgraf.rs` follow the same policy. They cover focused regressions and remain separate from this reference matrix; CI's explicit `--ignored` invocations run both groups.
+The existing ignored tests in `mathcraft.rs` and `mathgraf.rs` follow the same policy. They cover focused regressions and remain separate from this reference matrix; CI's explicit `--ignored` invocations run both groups.
 
 ## Local commands
 
@@ -29,4 +29,4 @@ cargo test -p wordcraft-engine --test math_reference -- --ignored
 cargo test -p wordcraft-engine --lib -- --ignored
 ```
 
-The first command runs the unignored statistics check. The second runs the Maxima-dependent integration checks, and the third runs the focused ignored tests in `mathcraft.rs` and `mathgraf.rs`. A machine without Maxima should run the normal workspace tests, which intentionally exclude these external-process checks. Linux CI installs `maxima-sage` and `maxima-sage-share`, then exposes the ECL build as `maxima`; this supplies the packages used by the reference suite. `statistics_reference_cases` uses the local statistics module for plain numeric lists, so it does not depend on the ECL build's `descriptive` package. macOS CI should install Maxima through the project-supported package manager before enabling the same command.
+The first command runs the unignored statistics check. The second runs the Maxima-dependent integration checks, and the third runs the focused ignored tests in `mathcraft.rs` and `mathgraf.rs`. A machine without Maxima should run the normal workspace tests, which intentionally exclude these external-process checks. Linux CI installs `maxima-sage` and `maxima-sage-share`, then exposes the ECL build as `maxima`; this supplies the packages used by the reference suite. macOS CI should install Maxima through the project-supported package manager before enabling the same command.

@@ -51,9 +51,8 @@ fn calculus_reference_cases() {
 
 #[test]
 fn statistics_reference_cases() {
-    // `load(descriptive)` returns the package path instead of true, so a
-    // Maxima batch that assigns the mean to `MC_RES` and prints it loses
-    // the value. Ask Maxima for the string directly.
+    // Plain numeric lists use the local statistics module, so this reference
+    // check runs without Maxima; symbolic input still falls back to Maxima.
     let mut session = session_with("[1, 2, 3, 4]");
     let out = run(&mut session, "math.middel");
     assert!(out.contains("2.5") || out.contains("5/2"), "expected the mean 5/2, got {out:?}");
