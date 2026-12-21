@@ -22,7 +22,6 @@ fn assert_contains_one_of(actual: &str, expected: &[&str]) {
 }
 
 #[test]
-#[ignore]
 fn arithmetic_reference_cases() {
     let mut session = session_with("2 + 3 * 4");
     assert_eq!(run(&mut session, "math.beregn"), "2 + 3 * 4 = 14");
