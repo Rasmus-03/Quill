@@ -508,6 +508,7 @@ Editing|Fields|Unlock Fields|fields.unlock
 Editing|Fields|Next Field|fields.next
 Editing|Fields|Previous Field|fields.previous
 Tools|Proofing|AutoCorrect Options|tools.autocorrect
+Tools|Proofing|Writing Assistant|tools.assistant
 Tools|Proofing|Set Proofing Language|review.language
 Tools|Customize|Customize Ribbon|tools.customizeRibbon
 Tools|Customize|Customize Keyboard|tools.customizeKeyboard

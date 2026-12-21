@@ -1464,7 +1464,7 @@ fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
             if instruction.is_empty() || instruction.len() > 2_000 {
                 return Err(CmdError::Params("`instruction` must be 1-2000 characters".into()));
             }
-            format!("Draft placeholder: {instruction}.")
+            format!("Draft: {instruction}")
         }
         "rewrite" => {
             let Some(text) = input else { return Err(CmdError::Params("select text or provide `text` to rewrite".into())) };
@@ -1472,7 +1472,7 @@ fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
             if text.is_empty() {
                 return Err(CmdError::Params("text to rewrite is empty".into()));
             }
-            text.replace("  ", " ")
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
         }
         _ => {
             let Some(text) = input else { return Err(CmdError::Params("select text or provide `text` to summarize".into())) };
@@ -1480,14 +1480,14 @@ fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
             if text.is_empty() {
                 return Err(CmdError::Params("text to summarize is empty".into()));
             }
-            let first = text.split(['.', '!', '?']).next().unwrap_or(text).trim();
-            format!("Summary: {}.", first.trim_end_matches('.'))
+            let first = text.split(['.', '!', '?', '\n']).next().unwrap_or(text).trim();
+            if first.is_empty() { "Summary: (empty)".to_string() } else { format!("Summary: {}.", first.trim_end_matches('.')) }
         }
     };
     if result.len() > MAX_ASSISTANT_TEXT {
         return Err(CmdError::Failed("writing assistant result is too large".into()));
     }
-    Ok(json!({"text": result, "local": true, "action": action}))
+    Ok(json!({"text": result, "local": true, "action": action, "mode": "local"}))
 }
 
 const MAX_DICTATION_TEXT: usize = 64 * 1024;
@@ -1605,6 +1605,7 @@ mod tests {
         let mut s = Session::new(Document::from_text("First sentence. Second sentence."));
         let summary = s.run("tools.assistant", &json!({"action": "summarize", "text": "First sentence. Second sentence."})).unwrap();
         assert_eq!(summary["local"], true);
+        assert_eq!(summary["mode"], "local");
         assert_eq!(summary["text"], "Summary: First sentence.");
         let rewrite = s.run("tools.assistant", &json!({"action": "rewrite", "text": "A  sentence"})).unwrap();
         assert_eq!(rewrite["text"], "A sentence");
@@ -1615,7 +1616,9 @@ mod tests {
     fn writing_assistant_drafts_from_instruction() {
         let mut s = Session::new(Document::new());
         let result = s.run("tools.assistant", &json!({"action": "draft", "instruction": "a welcome note"})).unwrap();
-        assert_eq!(result["text"], "Draft placeholder: a welcome note.");
+        assert_eq!(result["action"], "draft");
+        assert_eq!(result["local"], true);
+        assert_eq!(result["text"], "Draft: a welcome note");
     }
 
     #[test]
