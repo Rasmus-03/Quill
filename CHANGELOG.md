@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.2.1 — Next patch after v1.2.0
+
+- Version bump and release metadata prepared after v1.2.0.
+
 The first steps of 1.2 (the plan lives in [`docs/release-plan-1.2.md`](docs/release-plan-1.2.md)):
 the build is trustworthy again, and the app carries its own name everywhere a user sees it.
 
