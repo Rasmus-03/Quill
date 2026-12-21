@@ -167,10 +167,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"column"?: n, "descending"?: bool, "header"?: bool}"#)),
         t(CommandSpec::new("table.toText", "Convert to Text", "Table Layout › Data", to_text).params(r#"{"separator"?: "tab|comma|paragraph"}"#)),
         t(CommandSpec::new("table.formula", "Formula", "Table Layout › Data", formula).params(r#"{"formula"?: "=SUM(ABOVE)"}"#)),
+        // Word selects the table with Alt+5 on the numeric keypad (Num Lock off); we take Alt+5.
         t(CommandSpec::new("table.selectTable", "Select Table", "Table Layout › Table › Select", |s, _| {
             let (tp, _, _) = cell(s)?;
             select_cells(s, &tp, None)
         })
+        .key(super::non_mac("Alt+5"))
         .pure()),
         t(CommandSpec::new("table.selectRow", "Select Row", "Table Layout › Table › Select", |s, _| {
             let (tp, r, _) = cell(s)?;
