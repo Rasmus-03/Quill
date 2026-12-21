@@ -1678,6 +1678,8 @@ fn view(app: &mut WordApp, ui: &mut Ui) {
     group(ui, "Window", None, app, |ui, app| {
         big(ui, app, "newWindow", "New\nWindow", "view.newWindow", json!({}), false);
         big(ui, app, "arrangeAll", "Arrange\nAll", "view.arrangeAll", json!({}), false);
+        big_toggle(ui, app, "sideBySide", "Side\nby Side", "view.sideBySide", v.side_by_side);
+        big_toggle(ui, app, "syncScroll", "Sync\nScroll", "view.syncScroll", v.synchronous_scrolling);
         big(ui, app, "split", "Split", "view.split", json!({}), false);
         big(ui, app, "switchWindows", "Switch\nWindows", "view.switchWindows", json!({}), false);
     });

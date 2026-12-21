@@ -180,6 +180,12 @@ pub struct ViewState {
     /// Developer › Design Mode: every content control shows its frame and title.
     #[serde(default)]
     pub design_mode: bool,
+    #[serde(default)]
+    pub side_by_side: bool,
+    #[serde(default)]
+    pub synchronous_scrolling: bool,
+    #[serde(default)]
+    pub arrange_all: bool,
 }
 
 fn on() -> bool {
@@ -237,6 +243,9 @@ impl Default for ViewState {
             hide_white_space: false,
             outline: Default::default(),
             design_mode: false,
+            side_by_side: false,
+            synchronous_scrolling: false,
+            arrange_all: false,
         }
     }
 }
