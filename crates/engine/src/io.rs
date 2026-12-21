@@ -32,8 +32,6 @@ pub const OPEN_EXTS: &[&str] = &[
     "pdf",
     "xml",
     "wordml",
-    "mht",
-    "mhtml",
     "wcraft.json",
     "json",
 ];
