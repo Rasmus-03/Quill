@@ -253,6 +253,10 @@ fn arith_prec(op: char) -> u8 {
 }
 
 fn arith_shown(n: &Arith) -> String {
+    arith_shown_raw(n)
+}
+
+fn arith_shown_raw(n: &Arith) -> String {
     match n {
         Arith::V(r) => r.show(),
         Arith::Neg(k) => match &**k {
@@ -260,23 +264,25 @@ fn arith_shown(n: &Arith) -> String {
             _ => format!("-({})", arith_shown(k)),
         },
         Arith::B(op, l, r) => {
-            let ls = arith_child(l, arith_prec(*op), false);
-            let rs = arith_child(r, arith_prec(*op), true);
+            let ls = arith_child(l, arith_prec(*op), false, false);
+            let rs = arith_child(r, arith_prec(*op), true, true);
             if *op == '^' { format!("{ls}^{rs}") } else { format!("{ls}{op}{rs}") }
         }
     }
 }
 
-/// A composite child lighter-bound than its parent is parenthesized; a
-/// right child leading with `-` too, so `5-(-2)` never prints as `5--2`.
-fn arith_child(n: &Arith, parent_prec: u8, right_side: bool) -> String {
+/// Parenthesize a child that needs it to keep the evaluation order: a
+/// lighter-bound composite, or any composite on the right of `-`/`+` that
+/// starts with a sign (`5-(2-3)`, `5+-2`), so a printed line is never read
+/// back as a different expression.
+fn arith_child(n: &Arith, parent_prec: u8, right_side: bool, need_sign: bool) -> String {
     let s = arith_shown(n);
     let prec = match n {
         Arith::B(op, ..) => arith_prec(*op),
         Arith::Neg(_) => 1,
         Arith::V(_) => 9,
     };
-    if prec < parent_prec || (right_side && s.starts_with('-')) { format!("({s})") } else { s }
+    if prec < parent_prec || (right_side && need_sign && s.starts_with('-')) { format!("({s})") } else { s }
 }
 
 /// Fold a whole tree to its value (for the trailing `= …` answer).

@@ -135,6 +135,7 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 
 | Date | What landed |
 |---|---|
+| 2026-12-08 | `.doc` writing (t081): a minimal Word 97-2003 writer saves the body's text and paragraph breaks as a valid compound file; the reader reopens it. Direct formatting, styles, tables, pictures and the other stories remain read-only, and Word 6/95 files are still refused |
 | 2026-11-23 | Draw › Ink to Shape now recognizes a one-stroke arrow drawn as a shaft to its tip and two wings; Ink to Math, pressure and rendering/editing Word InkML remain open |
 | 2026-11-23 | Chart Design can show or hide value-axis major gridlines on editable WordCraft charts (`chart.gridlines`); chart type, embedded workbook, other axis and series formatting remain open |
 | 2026-10-21 | Nextcloud (1.1.0): a new `wordcraft-cloud` crate speaks WebDAV and the OCS API to a Nextcloud server — list, download, upload, new folder, delete, public share link, the server's own search and file versions, with the server's tag for the version that was read, so a file that changed there is not overwritten. The Navigation pane's Nextcloud tab connects (address, account, app password), browses the folders, opens and saves documents on the server and searches it; everything runs on a worker thread, so the editor never waits. The app password is kept in a file only the user can read, and the next launch reconnects on its own. A `.md` file on the server is an Obsidian note: frontmatter, wikilinks and embeds survive, and its images are written beside it |

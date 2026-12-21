@@ -53,13 +53,30 @@ or `y=x^2` work too; `e^x` and `ln(x)` are understood. Without a range
 -10..10 is drawn. Poles (e.g. `1/x`) become gaps in the curve, not garbage.
 The graph replaces the selection as a picture (PNG).
 
-## Requirements
+## Installation and requirements
 
-- **Maxima** in PATH (`sudo pacman -S maxima` on Arch/CachyOS).
-  Without it the buttons report a clean error instead of crashing.
-- Real answers are the default (solved over the reals with stock Maxima).
-  Experts may still point `MATHCRAFT_SOLVEREAL` at a `solvereal.mac` file
-  for its solver; it is GPL-licensed and never ships with the app.
+Quill launches the `maxima` executable from `PATH`; Maxima is not bundled. On
+first launch Quill reports whether it found Maxima and, when available, shows
+the detected version. If it is missing, install it and restart Quill:
+
+| Platform | Install | Verify |
+|---|---|---|
+| macOS | `brew install maxima` | `maxima --version` |
+| Debian/Ubuntu | `sudo apt install maxima` | `maxima --version` |
+| Fedora | `sudo dnf install maxima` | `maxima --version` |
+| Arch/CachyOS | `sudo pacman -S maxima` | `maxima --version` |
+| Windows | Install Maxima from its official Windows distribution and add its `bin` directory to `PATH` | `maxima --version` |
+
+The command must print a Maxima version and must be available to the same user
+that starts Quill. If the command works in a terminal but Quill still reports
+that it is missing, restart Quill after changing `PATH`, or launch it from an
+environment containing that `PATH`. The web build does not run Maxima; use the
+desktop app for calculations.
+
+Real answers are the default (solved over the reals with stock Maxima).
+Experts may still point `MATHCRAFT_SOLVEREAL` at a `solvereal.mac` file for its
+solver; it is GPL-licensed and never ships with the app. Raw Maxima commands
+are not sandboxed and should only be used with trusted input.
 
 ## First launch
 

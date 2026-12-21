@@ -176,6 +176,16 @@ fn imports_word_2003_xml() {
 }
 
 #[test]
+fn exports_word_2003_xml_as_text_safe() {
+    let doc = Document::from_text("Hello");
+    let bytes = wordcraft_docx::write_wordml2003(&doc);
+    let xml = String::from_utf8(bytes).unwrap();
+    assert!(xml.contains("<w:wordDocument"));
+    assert!(xml.contains("Hello"));
+    assert!(xml.contains("<w:body>"));
+}
+
+#[test]
 fn hostile_word_xml_is_an_error_not_a_panic() {
     let flat = r#"<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">"#;
     let w2003 = r#"<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">"#;

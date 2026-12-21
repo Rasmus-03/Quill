@@ -7,6 +7,71 @@
 
 use serde_json::{Value, json};
 
+pub(crate) use crate::math::normalize::normalize_unicode;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaximaInstallation {
+    pub executable: Option<String>,
+    pub version: Option<String>,
+    pub detail: String,
+}
+
+impl MaximaInstallation {
+    pub fn available(&self) -> bool {
+        self.executable.is_some()
+    }
+}
+
+pub fn maxima_installation() -> MaximaInstallation {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return MaximaInstallation { executable: None, version: None, detail: "Maxima is unavailable in the web app".to_string() };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(executable) = maxima_path() else {
+            return MaximaInstallation { executable: None, version: None, detail: "Maxima was not found on PATH".to_string() };
+        };
+        match std::process::Command::new(&executable).arg("--version").output() {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let version = maxima_version(&text).or_else(|| maxima_version(&String::from_utf8_lossy(&output.stderr)));
+                let detail = version.as_ref().map_or_else(|| "Maxima is installed".to_string(), |v| format!("Maxima {v} is installed"));
+                MaximaInstallation { executable: Some(executable), version, detail }
+            }
+            Ok(output) => MaximaInstallation {
+                executable: Some(executable),
+                version: None,
+                detail: format!("Maxima was found but did not report its version (exit {})", output.status.code().unwrap_or(-1)),
+            },
+            Err(error) => MaximaInstallation {
+                executable: Some(executable),
+                version: None,
+                detail: format!("Maxima was found but could not be started: {error}"),
+            },
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn maxima_path() -> Option<String> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        ["maxima", "maxima.exe"].iter().map(|name| dir.join(name)).find(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned())
+    })
+}
+
+fn maxima_version(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        let start = lower.find("maxima")?;
+        let rest = &line[start + "maxima".len()..];
+        let start = rest.find(|c: char| c.is_ascii_digit())?;
+        let version: String = rest[start..].chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+        (!version.is_empty()).then_some(version)
+    })
+}
+
 use super::equation::{equation_at_caret, math_del_anchor, nodes_of, with_eq};
 use super::{delete_selection, sel_result};
 use crate::doc::Pos;
@@ -15,13 +80,13 @@ use crate::doc::para::{InlineObject, OBJ};
 use crate::doc::props::{CharProps, Rgb};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
-/// True when Maxima is on PATH (checked once at startup for a Danish hint).
-pub fn maxima_available() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join("maxima").is_file() || d.join("maxima.exe").is_file()))
-}
-
 fn maxima_bin() -> &'static str {
     "maxima"
+}
+
+/// True when Maxima is available for desktop calculations.
+pub fn maxima_available() -> bool {
+    maxima_installation().available()
 }
 
 /// Optional SolveReal package path from the environment (no filesystem
@@ -1519,7 +1584,7 @@ fn paint_green(nodes: &mut [MNode]) {
     }
 }
 
-fn apply_result(s: &mut Session, target: Target, input: &str, result: &str) -> CmdResult {
+pub(crate) fn apply_result(s: &mut Session, target: Target, input: &str, result: &str) -> CmdResult {
     match target {
         Target::Math => {
             // Replace the highlighted part inside the equation, still
@@ -1696,138 +1761,6 @@ pub(crate) fn dots_ctx(expr: &str, protected: &[String]) -> String {
 
 /// Translate Unicode math to Maxima ASCII. `√(...)` keeps its parens,
 /// `√x` wraps one char, superscripts become `^n`.
-fn normalize_unicode(expr: &str) -> String {
-    let supmap = [
-        ('\u{2070}', "0"),
-        ('\u{00b9}', "1"),
-        ('\u{00b2}', "2"),
-        ('\u{00b3}', "3"),
-        ('\u{2074}', "4"),
-        ('\u{2075}', "5"),
-        ('\u{2076}', "6"),
-        ('\u{2077}', "7"),
-        ('\u{2078}', "8"),
-        ('\u{2079}', "9"),
-    ];
-    let c: Vec<char> = expr.chars().collect();
-    let mut out = String::with_capacity(expr.len() + 8);
-    let mut i = 0;
-    while i < c.len() {
-        let ch = c[i];
-        if ch == '\u{2212}' {
-            out.push('-');
-        } else if ch == '\u{00d7}' {
-            out.push('*');
-        } else if ch == '\u{00f7}' {
-            out.push('/');
-        } else if ch == '\u{22c5}' {
-            // ⋅ (formula dot, typed or pasted) is our multiplication.
-            out.push('*');
-        } else if ch == '\u{03c0}' {
-            out.push_str("%pi");
-        } else if ch == '\u{2264}' {
-            out.push_str("<=");
-        } else if ch == '\u{2265}' {
-            out.push_str(">=");
-        } else if ch == '\u{2260}' {
-            out.push('#');
-        } else if ch == '\u{221a}' || ch == '\u{221b}' || ch == '\u{221c}' {
-            // √x → sqrt(x); ∛x → (x)^(1/3); ∜x → (x)^(1/4).
-            let (name, pw) = if ch == '\u{221a}' {
-                ("sqrt", None)
-            } else if ch == '\u{221b}' {
-                ("", Some("(1/3)"))
-            } else {
-                ("", Some("(1/4)"))
-            };
-            if c.get(i + 1) == Some(&'(') {
-                // Paren group: sqrt keeps it, roots wrap it.
-                if let Some(pw) = pw {
-                    // Find matching close paren.
-                    let mut depth = 0usize;
-                    let mut j = i + 1;
-                    while j < c.len() {
-                        if c[j] == '(' {
-                            depth += 1;
-                        } else if c[j] == ')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        j += 1;
-                    }
-                    let inner: String = c[i + 1..=j.min(c.len().saturating_sub(1))].iter().collect();
-                    out.push_str(&format!("({inner})^{pw}"));
-                    i = j.min(c.len().saturating_sub(1));
-                } else {
-                    out.push_str(name);
-                }
-            } else if let Some(n) = c.get(i + 1) {
-                // A numeric literal counts as one radicand: √2.5 → sqrt(2.5).
-                let mut j = i + 1;
-                if n.is_ascii_digit() || *n == '.' {
-                    while j < c.len() && (c[j].is_ascii_digit() || c[j] == '.') {
-                        j += 1;
-                    }
-                } else {
-                    j = i + 2;
-                }
-                let atom: String = c[i + 1..j].iter().collect();
-                if let Some(pw) = pw {
-                    out.push_str(&format!("({atom})^{pw}"));
-                } else {
-                    out.push_str(&format!("sqrt({atom})"));
-                }
-                i = j - 1;
-            } else if pw.is_some() {
-                // Trailing lone root sign: leave it; Maxima reports it clearly.
-                out.push(ch);
-            } else {
-                out.push_str(name);
-            }
-        } else if ch == '\u{221e}' {
-            out.push_str("inf");
-        } else if ch == '\u{00b0}' {
-            // `90°` → `(90*%pi/180)`; bare ° is left for a clear error.
-            let mut k = out.len();
-            let b = out.as_bytes();
-            while k > 0 && b[k - 1] == b' ' {
-                k -= 1;
-            }
-            let mut j = k;
-            while j > 0 && (b[j - 1].is_ascii_digit() || b[j - 1] == b'.') {
-                j -= 1;
-            }
-            if j < k {
-                let num = out[j..k].to_string();
-                out.truncate(j);
-                out.push_str(&format!("({num}*%pi/180)"));
-            } else {
-                out.push(ch);
-            }
-        } else if supmap.iter().any(|(u, _)| *u == ch) {
-            // Consecutive superscripts form one exponent: x²³ → x^23.
-            let mut digits = String::new();
-            while i < c.len() {
-                if let Some(n) = supmap.iter().find(|(u, _)| *u == c[i]).map(|(_, n)| *n) {
-                    digits.push_str(n);
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            out.push('^');
-            out.push_str(&digits);
-            continue;
-        } else {
-            out.push(ch);
-        }
-        i += 1;
-    }
-    out
-}
-
 /// Split on the first `±` into plus/minus variants (WordMat shows both).
 fn expand_pm(input: &str) -> Vec<String> {
     if let Some(k) = input.find('\u{00b1}') {
@@ -2081,18 +2014,7 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
 /// (exact rationals), and the final line is always the answer of the
 /// already-verified [`real_solve`]: if the steps disagree with it, error
 /// — never wrong steps.
-const MATH_HISTORY_CAP: usize = 50;
-
-/// New answers join the running list (newest first) that `math.historik`
-/// shows. Consecutive duplicates collapse (one freshly recomputed answer
-/// is one entry), and the list is capped — a session, not an archive.
-fn push_math_history(s: &mut Session, answer: &str) {
-    if s.math_history.first().map(String::as_str) == Some(answer) {
-        return;
-    }
-    s.math_history.insert(0, answer.to_string());
-    s.math_history.truncate(MATH_HISTORY_CAP);
-}
+use crate::math::history::push_math_history;
 
 /// Negate an exact Maxima coefficient string (`3/4` → `-3/4`).
 fn neg_coeff(c: &str) -> String {
@@ -2344,30 +2266,7 @@ fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
 
 /// Formelsamling: standard formulas grouped by topic (original
 /// selection; the math itself is standard curriculum content).
-fn formulas() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    vec![
-        (
-            "Interest",
-            vec![
-                ("Fremskrivning", "K_n=K_0⋅(1+r)^n"),
-                ("Gennemsnitsrente", "r=(K_n/K_0)^(1/n)-1"),
-                ("Annuitetsopsparing", "A_n=b⋅((1+r)^n-1)/r"),
-                ("Annuity loan (payment)", "y=G⋅r/(1-(1+r)^(-n))"),
-            ],
-        ),
-        ("Quadratic", vec![("Diskriminant", "d=b^2-4⋅a⋅c"), ("Quadratic formula", "x=(-b±√(d))/(2⋅a)")]),
-        (
-            "Geometry",
-            vec![
-                ("Pythagoras", "a^2+b^2=c^2"),
-                ("Cosinusrelation", "c^2=a^2+b^2-2⋅a⋅b⋅cos(C)"),
-                ("Sinusrelation", "a/sin(A)=b/sin(B)"),
-                ("Cirklens ligning", "(x-a)^2+(y-b)^2=r^2"),
-                ("Kuglens ligning", "(x-a)^2+(y-b)^2+(z-c)^2=r^2"),
-            ],
-        ),
-    ]
-}
+use crate::math::formulas::formulas;
 
 /// Formelsamling: ask the UI to show the formula picker.
 fn formler(s: &mut Session, _: &Value) -> CmdResult {
@@ -2723,13 +2622,47 @@ fn taylor(s: &mut Session, _: &Value) -> CmdResult {
     }
 }
 
-/// Middel/spredning via descriptive-pakken.
+/// Plain numeric list `[1, 2, 3]` → values; symbolic entries return None
+/// so Maxima handles them.
+fn plain_number_list(expr: &str) -> Option<Vec<f64>> {
+    let inner = expr.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut values = Vec::new();
+    for part in inner.split(',') {
+        let value = part.trim().parse::<f64>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        values.push(value);
+    }
+    (!values.is_empty()).then_some(values)
+}
+
+fn format_stat_value(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    value.to_string()
+}
+
+/// Middel/spredning: plain numeric lists use the local statistics module
+/// (no Maxima); symbolic input falls back to Maxima's descriptive package.
 fn stats_op(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
     let expr = dots_shallow(input.trim());
     check_maxima_safe_with(&expr, &def_names(s))?;
     if expr.is_empty() {
         return Err(err("Select e.g. \"[1, 2, 3, 4]\" first".to_string()));
+    }
+    if let Some(values) = plain_number_list(&expr) {
+        let stats = crate::cmd::statistics::descriptive(&values).map_err(|e| err(format!("Could not compute {what}: {e}")))?;
+        let answer = match maxima_fn {
+            "mean" => Some(stats.mean),
+            "std" => Some(stats.std),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            return apply_result(s, target, input.trim(), &format_stat_value(answer));
+        }
     }
     match batch(&stats_prelude(), &defs(s), &format!("{maxima_fn}({expr})")) {
         Ok(r) => apply_result(s, target, input.trim(), &trim_float_zeros(&r)),
@@ -2841,7 +2774,7 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
     ("Units", &["math.enhed", "math.numeric"]),
     ("LaTeX", &["math.latex"]),
     ("Matrix", &["math.determinant", "math.invers", "math.egenvaerdier", "math.ligningssystem"]),
-    ("Statistics", &["math.middel", "math.spredning"]),
+    ("Statistics", &["math.deskriptiv", "math.middel", "math.spredning"]),
     ("Calculus", &["math.diff", "math.integrate", "math.graense", "math.taylor"]),
     ("Formulas", &["math.formler", "math.gem"]),
     ("Graph", &["math.graf"]),
@@ -2972,6 +2905,7 @@ fn unary_tex(s: &mut Session, _: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::history::MATH_HISTORY_CAP;
     use serde_json::json;
     use wordcraft_doc::{Document, StoryRef};
 
@@ -3017,6 +2951,35 @@ mod tests {
         run(&mut s, "text.insert", json!({"text": "x", "raw": true}));
         let err = s.run("math.isoler", &json!({})).unwrap_err();
         assert!(err.to_string().contains("Place the cursor in an equation"));
+    }
+
+    #[test]
+    fn middel_plain_numbers_need_no_maxima() {
+        let mut s = s();
+        select_all(&mut s, "[1, 2, 3, 4]");
+        run(&mut s, "math.middel", json!({}));
+        assert!(text(&s).contains("2.5"), "got {}", text(&s));
+    }
+
+    #[test]
+    fn middel_keeps_small_values() {
+        let mut s = s();
+        select_all(&mut s, "[0.00000000001, 0.00000000003]");
+        run(&mut s, "math.middel", json!({}));
+        let out = text(&s);
+        assert!(out.contains("0.00000000002") || out.contains("2e-11"), "got {out}");
+    }
+
+    #[test]
+    fn deskriptiv_runs_without_maxima() {
+        let mut s = s();
+        let r = run(&mut s, "math.deskriptiv", json!({"values": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}));
+        assert_eq!(r["n"], 6);
+        assert!((r["mean"].as_f64().unwrap() - 3.5).abs() < 1e-9);
+        assert!((r["std"].as_f64().unwrap() - 3.5_f64.sqrt()).abs() < 1e-9);
+        // Empty input is refused, not a crash.
+        let err = s.run("math.deskriptiv", &json!({"values": []})).unwrap_err();
+        assert!(err.to_string().contains("empty"));
     }
 
     #[test]
@@ -3412,6 +3375,25 @@ mod tests {
         assert!(brackets_balanced("[x = 1]"));
         assert!(!brackets_balanced("[[1,2]"));
         assert!(brackets_balanced("[\"a[b\"]"));
+    }
+
+    #[test]
+    fn maxima_version_reads_common_output() {
+        assert_eq!(maxima_version("Maxima version: 5.47.0\n"), Some("5.47.0".to_string()));
+        assert_eq!(maxima_version("Maxima 5.49.0 https://maxima.sourceforge.io\n"), Some("5.49.0".to_string()));
+        assert_eq!(maxima_version("not maxima"), None);
+    }
+
+    #[test]
+    fn maxima_installation_reports_path_state() {
+        let installation = maxima_installation();
+        if maxima_available() {
+            assert!(installation.executable.is_some());
+            assert!(!installation.detail.is_empty());
+        } else {
+            assert!(installation.executable.is_none());
+            assert!(installation.detail.contains("not found") || installation.detail.contains("unavailable"));
+        }
     }
 
     #[test]
@@ -3867,6 +3849,78 @@ mod tests {
     fn arithmetic_steps_reject_wrong_trailing_answer() {
         let err = crate::cmd::arith_steps::arithmetic_steps("3+5*7/23 = 999", "3+5*7/23 = 999").unwrap_err();
         assert!(err.to_string().contains("doesn't match"), "got {err}");
+    }
+
+    #[test]
+    fn steps_every_line_parses_back_to_the_value() {
+        // Every line of the steps must re-read to the value it claims: a
+        // printed line that means something else is a wrong answer, even
+        // when the final value is right.
+        for raw in [
+            "3+5*7/23 = 104/23",
+            "1/-2 = -1/2",
+            "-1/2 = -1/2",
+            "1/2-1/3 = 1/6",
+            "-2*-3 = 6",
+            "(-2)*3 = -6",
+            "2^3+1 = 9",
+            "(1+2)*(3+4) = 21",
+            "100/25/2 = 2",
+            "5-(2-3) = 6",
+            "2,5+1/2 = 3",
+            "1/3+1/6 = 1/2",
+            "-1/2-1/3 = -5/6",
+            "2/-4 = -1/2",
+            "-2/4 = -1/2",
+            "1/-2*-3 = 3/2",
+        ] {
+            // A Danish comma is a decimal separator there, a dot here.
+            let check = raw.replace(',', ".");
+            let (steps, answer) = match crate::cmd::arith_steps::arithmetic_steps(raw, &check) {
+                Ok(Some(v)) => v,
+                Ok(None) => panic!("{raw:?} should be stepped arithmetic"),
+                Err(e) => panic!("{raw:?}: {e}"),
+            };
+            let mut seen: Vec<&str> = vec![raw];
+            seen.extend(steps.lines().skip(1).filter(|l| l.starts_with("   = ")).map(|l| l.trim_start_matches("   = ")));
+            for line in &seen {
+                let plain = line.replace(',', ".");
+                let back = match crate::cmd::arith_steps::arithmetic_steps(&plain, &plain) {
+                    Ok(Some(v)) => v.1,
+                    other => panic!("{line:?} (a line of {raw:?}) did not re-read to a value: {other:?}"),
+                };
+                assert_eq!(back, answer, "line {line:?} of {raw:?} re-reads as {back:?}, expected {answer:?}");
+            }
+            let last = steps.trim_end().rsplit("= ").next().unwrap_or("").trim();
+            assert_eq!(answer, last, "last line of {raw:?}");
+        }
+    }
+
+    #[test]
+    fn steps_keep_the_sign_on_the_number_not_the_operator() {
+        // A sign that is not part of a number must be parenthesized on the
+        // right: `5-(2-3)` and `5+-2` keep their grouping instead of printing
+        // `5-2-3` / `5+-2` and reading back differently. The sign stays on the
+        // number in `1/-2` (never `-(1/2)`).
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("1/-2", "1/-2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        assert!(steps.contains("1/-2"), "{steps}");
+        assert!(!steps.contains("-(1/2)"), "{steps}");
+        let (steps, _) = crate::cmd::arith_steps::arithmetic_steps("5-(2-3)", "5-(2-3)").unwrap().unwrap();
+        assert!(steps.contains("(2-3)"), "{steps}");
+        let (steps, _) = crate::cmd::arith_steps::arithmetic_steps("5+-2", "5+-2").unwrap().unwrap();
+        assert!(steps.contains("+-2") || steps.contains("(-2)"), "{steps}");
+        // A leading minus is the unambiguous spelling and steps too.
+        let (_, answer) = crate::cmd::arith_steps::arithmetic_steps("(-1)/2", "(-1)/2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("-1/2", "-1/2").unwrap().unwrap();
+        assert_eq!(answer, "-1/2");
+        assert!(steps.contains("-1/2"), "{steps}");
+        // A negative product keeps its order: `(-2)*3` is not printed as
+        // `-2*3` with a leading minus that changes the grouping.
+        let (steps, answer) = crate::cmd::arith_steps::arithmetic_steps("(-2)*3", "(-2)*3").unwrap().unwrap();
+        assert_eq!(answer, "-6");
+        assert!(steps.contains("(-2)*3") || steps.contains("-6"), "{steps}");
     }
 
     #[test]

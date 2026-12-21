@@ -361,6 +361,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .params(r#"{"name"?: string} (call again to stop)"#)
         .pure(),
         CommandSpec::new("tools.macros", "Macros", "View › Macros", macros)
+            .key("Alt+F8")
             .params(r#"{"run"?: name, "define"?: {"name": string, "steps": [{"command", "params"}]}, "delete"?: name}"#)
             .pure(),
         CommandSpec::new("tools.autocorrect", "AutoCorrect Options", "File › Options › Proofing", autocorrect_options)
@@ -383,6 +384,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .key(super::non_mac("Alt+Q"))
             .params(r#"{"query"?: string} → {matches: [{id, label, location, shortcut}]} (every word of the query in the label, location or id; at most 50); no query opens the Search box"#)
             .pure(),
+        CommandSpec::new("tools.assistant", "Writing Assistant", "Tools › Writing Assistant", writing_assistant)
+            .params(r#"{"action": "draft|rewrite|summarize", "text"?: string, "instruction"?: string} → {text: string, local: true}; uses selected text when text is omitted"#),
+        CommandSpec::new("tools.dictate", "Dictate", "Home › Voice", dictate).params(r#"{"value"?: bool, "transcript"?: string} → {recording, available}; tests and hosts may provide transcript"#),
         CommandSpec::new("review.compare", "Compare", "Review › Compare", compare).params(COMPARE_PARAMS),
         CommandSpec::new("review.combine", "Combine", "Review › Compare", compare).params(COMPARE_PARAMS),
         CommandSpec::new("file.accessibility", "Check Accessibility", "Review › Accessibility", accessibility).pure(),
@@ -1443,6 +1447,75 @@ fn search_commands(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"matches": matches}))
 }
 
+const MAX_ASSISTANT_TEXT: usize = 64 * 1024;
+
+fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
+    let action = p::str(v, "action").unwrap_or("summarize").to_ascii_lowercase();
+    if !matches!(action.as_str(), "draft" | "rewrite" | "summarize") {
+        return Err(CmdError::Params("`action` must be draft, rewrite, or summarize".into()));
+    }
+    let input = p::str(v, "text").map(str::to_string).or_else(|| {
+        let text = s.selected_text();
+        (!text.is_empty()).then_some(text)
+    });
+    let result = match action.as_str() {
+        "draft" => {
+            let instruction = p::str(v, "instruction").unwrap_or("a concise professional paragraph").trim();
+            if instruction.is_empty() || instruction.len() > 2_000 {
+                return Err(CmdError::Params("`instruction` must be 1-2000 characters".into()));
+            }
+            format!("Draft: {instruction}")
+        }
+        "rewrite" => {
+            let Some(text) = input else { return Err(CmdError::Params("select text or provide `text` to rewrite".into())) };
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(CmdError::Params("text to rewrite is empty".into()));
+            }
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        _ => {
+            let Some(text) = input else { return Err(CmdError::Params("select text or provide `text` to summarize".into())) };
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(CmdError::Params("text to summarize is empty".into()));
+            }
+            let first = text.split(['.', '!', '?', '\n']).next().unwrap_or(text).trim();
+            if first.is_empty() { "Summary: (empty)".to_string() } else { format!("Summary: {}.", first.trim_end_matches('.')) }
+        }
+    };
+    if result.len() > MAX_ASSISTANT_TEXT {
+        return Err(CmdError::Failed("writing assistant result is too large".into()));
+    }
+    Ok(json!({"text": result, "local": true, "action": action, "mode": "local"}))
+}
+
+const MAX_DICTATION_TEXT: usize = 64 * 1024;
+
+fn dictate(s: &mut Session, v: &Value) -> CmdResult {
+    if let Some(raw) = p::str(v, "transcript") {
+        let text: String = raw.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(MAX_DICTATION_TEXT).collect();
+        s.dictate.recording = false;
+        if text.trim().is_empty() {
+            s.dictate.transcript = None;
+            return Ok(json!({"recording": false, "inserted": false, "available": s.dictate.available}));
+        }
+        s.dictate.transcript = Some(text.clone());
+        s.run("text.insert", &json!({"text": text}))?;
+        return Ok(json!({"recording": false, "inserted": true, "available": s.dictate.available}));
+    }
+    let recording = p::bool(v, "value").unwrap_or(!s.dictate.recording);
+    if recording && !s.dictate.available {
+        s.status = "Dictation is unavailable: allow microphone and speech recognition access.".into();
+        return Err(CmdError::Disabled(s.status.clone()));
+    }
+    s.dictate.recording = recording;
+    if recording {
+        s.status = "Listening for dictation…".into();
+    }
+    Ok(json!({"recording": recording, "available": s.dictate.available}))
+}
+
 /// Tools › Customize Ribbon: read and change the ribbon's tabs, custom groups and the Quick Access
 /// Toolbar ([`crate::RibbonLayout`]). Without params it opens the dialog; with any, it only does
 /// what they ask (no dialog).
@@ -1526,6 +1599,50 @@ fn customize_ribbon(s: &mut Session, v: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writing_assistant_supports_local_actions() {
+        let mut s = Session::new(Document::from_text("First sentence. Second sentence."));
+        let summary = s.run("tools.assistant", &json!({"action": "summarize", "text": "First sentence. Second sentence."})).unwrap();
+        assert_eq!(summary["local"], true);
+        assert_eq!(summary["mode"], "local");
+        assert_eq!(summary["text"], "Summary: First sentence.");
+        let rewrite = s.run("tools.assistant", &json!({"action": "rewrite", "text": "A  sentence"})).unwrap();
+        assert_eq!(rewrite["text"], "A sentence");
+        assert!(s.run("tools.assistant", &json!({"action": "unknown"})).is_err());
+    }
+
+    #[test]
+    fn writing_assistant_drafts_from_instruction() {
+        let mut s = Session::new(Document::new());
+        let result = s.run("tools.assistant", &json!({"action": "draft", "instruction": "a welcome note"})).unwrap();
+        assert_eq!(result["action"], "draft");
+        assert_eq!(result["local"], true);
+        assert_eq!(result["text"], "Draft: a welcome note");
+    }
+
+    #[test]
+    fn dictation_inserts_transcript_and_handles_empty() {
+        let mut s = Session::new(Document::new());
+        s.dictate.available = true;
+        let result = s.run("tools.dictate", &json!({"transcript": "the quick brown fox"})).unwrap();
+        assert_eq!(result["inserted"], true);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "the quick brown fox");
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "");
+        let empty = s.run("tools.dictate", &json!({"transcript": "\u{0000}"})).unwrap();
+        assert_eq!(empty["inserted"], false);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "");
+    }
+
+    #[test]
+    fn dictation_reports_unavailable_microphone() {
+        let mut s = Session::new(Document::from_text("keep"));
+        s.dictate.available = false;
+        assert!(s.run("tools.dictate", &json!({"value": true})).is_err());
+        assert!(!s.dictate.recording);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "keep");
+    }
 
     #[test]
     fn compare_marks_changes() {

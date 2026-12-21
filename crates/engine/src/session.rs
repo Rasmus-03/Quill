@@ -180,6 +180,19 @@ pub struct ViewState {
     /// Developer › Design Mode: every content control shows its frame and title.
     #[serde(default)]
     pub design_mode: bool,
+    #[serde(default)]
+    pub side_by_side: bool,
+    #[serde(default)]
+    pub synchronous_scrolling: bool,
+    #[serde(default)]
+    pub arrange_all: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictationState {
+    pub recording: bool,
+    pub transcript: Option<String>,
+    pub available: bool,
 }
 
 fn on() -> bool {
@@ -237,6 +250,9 @@ impl Default for ViewState {
             hide_white_space: false,
             outline: Default::default(),
             design_mode: false,
+            side_by_side: false,
+            synchronous_scrolling: false,
+            arrange_all: false,
         }
     }
 }
@@ -415,6 +431,8 @@ pub struct Session {
     pub ui_requests: Vec<Value>,
     /// Read Aloud player (Review › Speech).
     pub read_aloud: crate::speech::ReadAloud,
+    /// Dictation backend result and whether a recording request is active.
+    pub dictate: DictationState,
     /// Preferences the front end saves between runs.
     pub prefs: Prefs,
     /// The Obsidian vault open in this session (the root is also in [`Prefs::vault_root`]).
@@ -669,6 +687,7 @@ impl Session {
             ribbon: crate::RibbonLayout::default(),
             editing_lang: None,
             read_aloud: Default::default(),
+            dictate: DictationState { available: cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")), ..Default::default() },
             password: None,
             column: None,
             column_mode: false,
@@ -1098,6 +1117,7 @@ impl Session {
             ui_requests: _,
             document_id: _,
             read_aloud: _,
+            dictate: _,
             prefs: _,
             // The open vault, like the file path: host wiring, not an edit.
             vault: _,
