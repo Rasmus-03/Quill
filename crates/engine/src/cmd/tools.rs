@@ -1628,16 +1628,20 @@ mod tests {
         let result = s.run("tools.dictate", &json!({"transcript": "the quick brown fox"})).unwrap();
         assert_eq!(result["inserted"], true);
         assert_eq!(s.doc.plain_text(StoryRef::Body), "the quick brown fox");
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "");
         let empty = s.run("tools.dictate", &json!({"transcript": "\u{0000}"})).unwrap();
         assert_eq!(empty["inserted"], false);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "");
     }
 
     #[test]
     fn dictation_reports_unavailable_microphone() {
-        let mut s = Session::new(Document::new());
+        let mut s = Session::new(Document::from_text("keep"));
         s.dictate.available = false;
         assert!(s.run("tools.dictate", &json!({"value": true})).is_err());
         assert!(!s.dictate.recording);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "keep");
     }
 
     #[test]
