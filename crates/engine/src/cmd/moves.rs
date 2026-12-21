@@ -24,7 +24,7 @@ pub struct PendingMove {
 /// Whether cut text is big enough to be moved rather than deleted and inserted, as Word does: a
 /// whole paragraph (it ends in, or holds, a paragraph mark) or at least a sentence.
 pub fn move_sized(text: &str) -> bool {
-    let t = text.trim_end_matches([' ', '\u{a0}']);
+    let t = text.trim_end_matches([' ', '\t', '\r', '\n', '\u{a0}']);
     if t.contains('\n') {
         return true;
     }
