@@ -386,6 +386,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("tools.assistant", "Writing Assistant", "Tools › Writing Assistant", writing_assistant)
             .params(r#"{"action": "draft|rewrite|summarize", "text"?: string, "instruction"?: string} → {text: string, local: true}; uses selected text when text is omitted"#),
+        CommandSpec::new("tools.dictate", "Dictate", "Home › Voice", dictate).params(r#"{"value"?: bool, "transcript"?: string} → {recording, available}; tests and hosts may provide transcript"#),
         CommandSpec::new("review.compare", "Compare", "Review › Compare", compare).params(COMPARE_PARAMS),
         CommandSpec::new("review.combine", "Combine", "Review › Compare", compare).params(COMPARE_PARAMS),
         CommandSpec::new("file.accessibility", "Check Accessibility", "Review › Accessibility", accessibility).pure(),
@@ -1489,6 +1490,32 @@ fn writing_assistant(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"text": result, "local": true, "action": action}))
 }
 
+const MAX_DICTATION_TEXT: usize = 64 * 1024;
+
+fn dictate(s: &mut Session, v: &Value) -> CmdResult {
+    if let Some(raw) = p::str(v, "transcript") {
+        let text: String = raw.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(MAX_DICTATION_TEXT).collect();
+        s.dictate.recording = false;
+        if text.trim().is_empty() {
+            s.dictate.transcript = None;
+            return Ok(json!({"recording": false, "inserted": false, "available": s.dictate.available}));
+        }
+        s.dictate.transcript = Some(text.clone());
+        s.run("text.insert", &json!({"text": text}))?;
+        return Ok(json!({"recording": false, "inserted": true, "available": s.dictate.available}));
+    }
+    let recording = p::bool(v, "value").unwrap_or(!s.dictate.recording);
+    if recording && !s.dictate.available {
+        s.status = "Dictation is unavailable: allow microphone and speech recognition access.".into();
+        return Err(CmdError::Disabled(s.status.clone()));
+    }
+    s.dictate.recording = recording;
+    if recording {
+        s.status = "Listening for dictation…".into();
+    }
+    Ok(json!({"recording": recording, "available": s.dictate.available}))
+}
+
 /// Tools › Customize Ribbon: read and change the ribbon's tabs, custom groups and the Quick Access
 /// Toolbar ([`crate::RibbonLayout`]). Without params it opens the dialog; with any, it only does
 /// what they ask (no dialog).
@@ -1589,6 +1616,24 @@ mod tests {
         let mut s = Session::new(Document::new());
         let result = s.run("tools.assistant", &json!({"action": "draft", "instruction": "a welcome note"})).unwrap();
         assert_eq!(result["text"], "Draft placeholder: a welcome note.");
+    }
+
+    fn dictation_inserts_transcript_and_handles_empty() {
+        let mut s = Session::new(Document::new());
+        s.dictate.available = true;
+        let result = s.run("tools.dictate", &json!({"transcript": "the quick brown fox"})).unwrap();
+        assert_eq!(result["inserted"], true);
+        assert_eq!(s.doc.plain_text(StoryRef::Body), "the quick brown fox");
+        let empty = s.run("tools.dictate", &json!({"transcript": "\u{0000}"})).unwrap();
+        assert_eq!(empty["inserted"], false);
+    }
+
+    #[test]
+    fn dictation_reports_unavailable_microphone() {
+        let mut s = Session::new(Document::new());
+        s.dictate.available = false;
+        assert!(s.run("tools.dictate", &json!({"value": true})).is_err());
+        assert!(!s.dictate.recording);
     }
 
     #[test]
