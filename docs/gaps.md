@@ -81,6 +81,7 @@ The same gaps grouped the way the parity documents are, for agents working in on
 
 ## Revision history
 
+| 2026-12-21 | trivial | t137 (gaps.md row 7): verified Date & Time and Cross-reference dialogs/commands are wired (`Dialog::DateTime`, `RefsDialog::CrossReference`, `insert.dateTime`, `insert.crossReference`); dialog-depth gap otherwise unchanged. |
 | 2026-12-21 | trivial | t128: verified gap #5 scope (gaps.md row 5): move tracking, formatting revisions, and content controls remain landed/closed as documented; drag-and-drop moves, move options in Track Changes Options, and tracked style/section/table definition changes remain open |
 | 2026-11-23 | trivial | #7 narrowed: Insert and References › Cross-reference opens a target and display-form picker backed by `insert.crossReference` |
 
