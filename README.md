@@ -11,14 +11,21 @@ right inside the equation.
 
 ![Quill solving a quadratic equation](docs/images/quill-math.png)
 
-## Install (Linux)
+## Install
 
-1. Download `quill-1.0.0-linux-x86_64.AppImage` from [Releases](../../releases).
-2. Install the Maxima calculation engine (not bundled):
-   - Arch/CachyOS: `sudo pacman -S maxima`
-   - Debian/Ubuntu: `sudo apt install maxima`
-   - Fedora: `sudo dnf install maxima`
-3. Run the AppImage. The WordMat tab creates itself on first launch.
+Download the current Quill package from [Releases](../../releases), then
+install Maxima separately; it is not bundled. Platform setup, version checks,
+PATH troubleshooting, and the web-build limitation are in
+[`docs/wordmat-fane.md`](docs/wordmat-fane.md).
+
+On Linux, for example:
+
+1. Install Maxima: `sudo apt install maxima` (Debian/Ubuntu),
+   `sudo dnf install maxima` (Fedora), or `sudo pacman -S maxima`
+   (Arch/CachyOS).
+2. Verify it: `maxima --version`.
+3. Start Quill. Its first-launch status reports the detected Maxima version,
+   or explains that Maxima must be installed before calculating.
 
 Optional (better real-domain solving): place `solvereal.mac` in
 `~/.local/share/mathcraft/packages/` and point `MATHCRAFT_SOLVEREAL` at it.

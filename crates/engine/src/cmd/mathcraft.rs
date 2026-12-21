@@ -9,6 +9,69 @@ use serde_json::{Value, json};
 
 pub(crate) use crate::math::normalize::normalize_unicode;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaximaInstallation {
+    pub executable: Option<String>,
+    pub version: Option<String>,
+    pub detail: String,
+}
+
+impl MaximaInstallation {
+    pub fn available(&self) -> bool {
+        self.executable.is_some()
+    }
+}
+
+pub fn maxima_installation() -> MaximaInstallation {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return MaximaInstallation { executable: None, version: None, detail: "Maxima is unavailable in the web app".to_string() };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(executable) = maxima_path() else {
+            return MaximaInstallation { executable: None, version: None, detail: "Maxima was not found on PATH".to_string() };
+        };
+        match std::process::Command::new(&executable).arg("--version").output() {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let version = maxima_version(&text).or_else(|| maxima_version(&String::from_utf8_lossy(&output.stderr)));
+                let detail = version.as_ref().map_or_else(|| "Maxima is installed".to_string(), |v| format!("Maxima {v} is installed"));
+                MaximaInstallation { executable: Some(executable), version, detail }
+            }
+            Ok(output) => MaximaInstallation {
+                executable: Some(executable),
+                version: None,
+                detail: format!("Maxima was found but did not report its version (exit {})", output.status.code().unwrap_or(-1)),
+            },
+            Err(error) => MaximaInstallation {
+                executable: Some(executable),
+                version: None,
+                detail: format!("Maxima was found but could not be started: {error}"),
+            },
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn maxima_path() -> Option<String> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        ["maxima", "maxima.exe"].iter().map(|name| dir.join(name)).find(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned())
+    })
+}
+
+fn maxima_version(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        let start = lower.find("maxima")?;
+        let rest = &line[start + "maxima".len()..];
+        let start = rest.find(|c: char| c.is_ascii_digit())?;
+        let version: String = rest[start..].chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+        (!version.is_empty()).then_some(version)
+    })
+}
+
 use super::equation::{equation_at_caret, math_del_anchor, nodes_of, with_eq};
 use super::{delete_selection, sel_result};
 use crate::doc::Pos;
@@ -21,9 +84,9 @@ fn maxima_bin() -> &'static str {
     "maxima"
 }
 
-/// True when Maxima is on PATH (checked once at startup for a Danish hint).
+/// True when Maxima is available for desktop calculations.
 pub fn maxima_available() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join("maxima").is_file() || d.join("maxima.exe").is_file()))
+    maxima_installation().available()
 }
 
 /// Optional SolveReal package path from the environment (no filesystem
@@ -3261,6 +3324,25 @@ mod tests {
         assert!(brackets_balanced("[x = 1]"));
         assert!(!brackets_balanced("[[1,2]"));
         assert!(brackets_balanced("[\"a[b\"]"));
+    }
+
+    #[test]
+    fn maxima_version_reads_common_output() {
+        assert_eq!(maxima_version("Maxima version: 5.47.0\n"), Some("5.47.0".to_string()));
+        assert_eq!(maxima_version("Maxima 5.49.0 https://maxima.sourceforge.io\n"), Some("5.49.0".to_string()));
+        assert_eq!(maxima_version("not maxima"), None);
+    }
+
+    #[test]
+    fn maxima_installation_reports_path_state() {
+        let installation = maxima_installation();
+        if maxima_available() {
+            assert!(installation.executable.is_some());
+            assert!(!installation.detail.is_empty());
+        } else {
+            assert!(installation.executable.is_none());
+            assert!(installation.detail.contains("not found") || installation.detail.contains("unavailable"));
+        }
     }
 
     #[test]
