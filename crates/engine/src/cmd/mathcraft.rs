@@ -1584,7 +1584,7 @@ fn paint_green(nodes: &mut [MNode]) {
     }
 }
 
-fn apply_result(s: &mut Session, target: Target, input: &str, result: &str) -> CmdResult {
+pub(crate) fn apply_result(s: &mut Session, target: Target, input: &str, result: &str) -> CmdResult {
     match target {
         Target::Math => {
             // Replace the highlighted part inside the equation, still
