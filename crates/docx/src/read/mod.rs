@@ -35,7 +35,7 @@ pub(crate) use props::PropCtx;
 use story::StoryCtx;
 
 /// Most parts (headers, notes, comments, text boxes) we create from one file.
-const MAX_PARTS: usize = 50_000;
+pub(crate) const MAX_PARTS: usize = 50_000;
 /// Most graphic work (items plus path segments, see `story::graphic_work`) built for one file's
 /// charts and diagrams; later ones are left empty.
 const MAX_GRAPHIC_WORK: usize = 2_000_000;
