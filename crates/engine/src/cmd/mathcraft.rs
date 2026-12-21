@@ -7,6 +7,8 @@
 
 use serde_json::{Value, json};
 
+pub(crate) use crate::math::normalize::normalize_unicode;
+
 use super::equation::{equation_at_caret, math_del_anchor, nodes_of, with_eq};
 use super::{delete_selection, sel_result};
 use crate::doc::Pos;
@@ -15,13 +17,13 @@ use crate::doc::para::{InlineObject, OBJ};
 use crate::doc::props::{CharProps, Rgb};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
+fn maxima_bin() -> &'static str {
+    "maxima"
+}
+
 /// True when Maxima is on PATH (checked once at startup for a Danish hint).
 pub fn maxima_available() -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join("maxima").is_file() || d.join("maxima.exe").is_file()))
-}
-
-fn maxima_bin() -> &'static str {
-    "maxima"
 }
 
 /// Optional SolveReal package path from the environment (no filesystem
@@ -1696,138 +1698,6 @@ pub(crate) fn dots_ctx(expr: &str, protected: &[String]) -> String {
 
 /// Translate Unicode math to Maxima ASCII. `√(...)` keeps its parens,
 /// `√x` wraps one char, superscripts become `^n`.
-fn normalize_unicode(expr: &str) -> String {
-    let supmap = [
-        ('\u{2070}', "0"),
-        ('\u{00b9}', "1"),
-        ('\u{00b2}', "2"),
-        ('\u{00b3}', "3"),
-        ('\u{2074}', "4"),
-        ('\u{2075}', "5"),
-        ('\u{2076}', "6"),
-        ('\u{2077}', "7"),
-        ('\u{2078}', "8"),
-        ('\u{2079}', "9"),
-    ];
-    let c: Vec<char> = expr.chars().collect();
-    let mut out = String::with_capacity(expr.len() + 8);
-    let mut i = 0;
-    while i < c.len() {
-        let ch = c[i];
-        if ch == '\u{2212}' {
-            out.push('-');
-        } else if ch == '\u{00d7}' {
-            out.push('*');
-        } else if ch == '\u{00f7}' {
-            out.push('/');
-        } else if ch == '\u{22c5}' {
-            // ⋅ (formula dot, typed or pasted) is our multiplication.
-            out.push('*');
-        } else if ch == '\u{03c0}' {
-            out.push_str("%pi");
-        } else if ch == '\u{2264}' {
-            out.push_str("<=");
-        } else if ch == '\u{2265}' {
-            out.push_str(">=");
-        } else if ch == '\u{2260}' {
-            out.push('#');
-        } else if ch == '\u{221a}' || ch == '\u{221b}' || ch == '\u{221c}' {
-            // √x → sqrt(x); ∛x → (x)^(1/3); ∜x → (x)^(1/4).
-            let (name, pw) = if ch == '\u{221a}' {
-                ("sqrt", None)
-            } else if ch == '\u{221b}' {
-                ("", Some("(1/3)"))
-            } else {
-                ("", Some("(1/4)"))
-            };
-            if c.get(i + 1) == Some(&'(') {
-                // Paren group: sqrt keeps it, roots wrap it.
-                if let Some(pw) = pw {
-                    // Find matching close paren.
-                    let mut depth = 0usize;
-                    let mut j = i + 1;
-                    while j < c.len() {
-                        if c[j] == '(' {
-                            depth += 1;
-                        } else if c[j] == ')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        j += 1;
-                    }
-                    let inner: String = c[i + 1..=j.min(c.len().saturating_sub(1))].iter().collect();
-                    out.push_str(&format!("({inner})^{pw}"));
-                    i = j.min(c.len().saturating_sub(1));
-                } else {
-                    out.push_str(name);
-                }
-            } else if let Some(n) = c.get(i + 1) {
-                // A numeric literal counts as one radicand: √2.5 → sqrt(2.5).
-                let mut j = i + 1;
-                if n.is_ascii_digit() || *n == '.' {
-                    while j < c.len() && (c[j].is_ascii_digit() || c[j] == '.') {
-                        j += 1;
-                    }
-                } else {
-                    j = i + 2;
-                }
-                let atom: String = c[i + 1..j].iter().collect();
-                if let Some(pw) = pw {
-                    out.push_str(&format!("({atom})^{pw}"));
-                } else {
-                    out.push_str(&format!("sqrt({atom})"));
-                }
-                i = j - 1;
-            } else if pw.is_some() {
-                // Trailing lone root sign: leave it; Maxima reports it clearly.
-                out.push(ch);
-            } else {
-                out.push_str(name);
-            }
-        } else if ch == '\u{221e}' {
-            out.push_str("inf");
-        } else if ch == '\u{00b0}' {
-            // `90°` → `(90*%pi/180)`; bare ° is left for a clear error.
-            let mut k = out.len();
-            let b = out.as_bytes();
-            while k > 0 && b[k - 1] == b' ' {
-                k -= 1;
-            }
-            let mut j = k;
-            while j > 0 && (b[j - 1].is_ascii_digit() || b[j - 1] == b'.') {
-                j -= 1;
-            }
-            if j < k {
-                let num = out[j..k].to_string();
-                out.truncate(j);
-                out.push_str(&format!("({num}*%pi/180)"));
-            } else {
-                out.push(ch);
-            }
-        } else if supmap.iter().any(|(u, _)| *u == ch) {
-            // Consecutive superscripts form one exponent: x²³ → x^23.
-            let mut digits = String::new();
-            while i < c.len() {
-                if let Some(n) = supmap.iter().find(|(u, _)| *u == c[i]).map(|(_, n)| *n) {
-                    digits.push_str(n);
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            out.push('^');
-            out.push_str(&digits);
-            continue;
-        } else {
-            out.push(ch);
-        }
-        i += 1;
-    }
-    out
-}
-
 /// Split on the first `±` into plus/minus variants (WordMat shows both).
 fn expand_pm(input: &str) -> Vec<String> {
     if let Some(k) = input.find('\u{00b1}') {
@@ -2081,18 +1951,7 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
 /// (exact rationals), and the final line is always the answer of the
 /// already-verified [`real_solve`]: if the steps disagree with it, error
 /// — never wrong steps.
-const MATH_HISTORY_CAP: usize = 50;
-
-/// New answers join the running list (newest first) that `math.historik`
-/// shows. Consecutive duplicates collapse (one freshly recomputed answer
-/// is one entry), and the list is capped — a session, not an archive.
-fn push_math_history(s: &mut Session, answer: &str) {
-    if s.math_history.first().map(String::as_str) == Some(answer) {
-        return;
-    }
-    s.math_history.insert(0, answer.to_string());
-    s.math_history.truncate(MATH_HISTORY_CAP);
-}
+use crate::math::history::push_math_history;
 
 /// Negate an exact Maxima coefficient string (`3/4` → `-3/4`).
 fn neg_coeff(c: &str) -> String {
@@ -2344,30 +2203,7 @@ fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
 
 /// Formelsamling: standard formulas grouped by topic (original
 /// selection; the math itself is standard curriculum content).
-fn formulas() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    vec![
-        (
-            "Interest",
-            vec![
-                ("Fremskrivning", "K_n=K_0⋅(1+r)^n"),
-                ("Gennemsnitsrente", "r=(K_n/K_0)^(1/n)-1"),
-                ("Annuitetsopsparing", "A_n=b⋅((1+r)^n-1)/r"),
-                ("Annuity loan (payment)", "y=G⋅r/(1-(1+r)^(-n))"),
-            ],
-        ),
-        ("Quadratic", vec![("Diskriminant", "d=b^2-4⋅a⋅c"), ("Quadratic formula", "x=(-b±√(d))/(2⋅a)")]),
-        (
-            "Geometry",
-            vec![
-                ("Pythagoras", "a^2+b^2=c^2"),
-                ("Cosinusrelation", "c^2=a^2+b^2-2⋅a⋅b⋅cos(C)"),
-                ("Sinusrelation", "a/sin(A)=b/sin(B)"),
-                ("Cirklens ligning", "(x-a)^2+(y-b)^2=r^2"),
-                ("Kuglens ligning", "(x-a)^2+(y-b)^2+(z-c)^2=r^2"),
-            ],
-        ),
-    ]
-}
+use crate::math::formulas::formulas;
 
 /// Formelsamling: ask the UI to show the formula picker.
 fn formler(s: &mut Session, _: &Value) -> CmdResult {
@@ -2972,6 +2808,7 @@ fn unary_tex(s: &mut Session, _: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::history::MATH_HISTORY_CAP;
     use serde_json::json;
     use wordcraft_doc::{Document, StoryRef};
 
