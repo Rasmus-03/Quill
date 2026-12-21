@@ -19,7 +19,9 @@ pub const TEMPLATE_VERSION: u32 = 1;
 /// One frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
+    /// Transaction id the reply must repeat.
     pub txid: u32,
+    /// The JSON payload.
     pub payload: Vec<u8>,
 }
 
@@ -62,15 +64,19 @@ pub fn write_frame(w: &mut impl Write, txid: u32, payload: &[u8]) -> Result<(), 
 /// A call from Zotero: `[method, [args…]]` (a bare `[method, arg, …]` is accepted too).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
+    /// The method name (`Document_insertField`, `Field_setText`, …).
     pub method: String,
+    /// The call's arguments.
     pub args: Vec<Value>,
 }
 
 impl Call {
+    /// A call with `method` and `args`.
     pub fn new(method: &str, args: Vec<Value>) -> Call {
         Call { method: method.to_string(), args }
     }
 
+    /// Parse a payload: `[method, [args…]]` or `[method, arg, …]`.
     pub fn parse(payload: &[u8]) -> Result<Call, String> {
         let v: Value = serde_json::from_slice(payload).map_err(|e| format!("not JSON: {e}"))?;
         let Value::Array(items) = v else { return Err("a call must be a JSON array".into()) };

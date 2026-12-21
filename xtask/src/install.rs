@@ -66,7 +66,7 @@ fn install(root: &Path) -> Result<String, String> {
         if let Err(e) = std::fs::rename(&staged, &app) {
             // Put the old one back if the new one could not take its place.
             if old.exists() {
-                let _ = std::fs::rename(&old, &app).unwrap();
+                std::fs::rename(&old, &app).unwrap();
             }
             return Err(format!("{}: {e}", app.display()));
         }
@@ -271,7 +271,6 @@ fn remove_hooks(root: &Path) -> Result<String, String> {
     }
     Ok(if removed.is_empty() { "no hooks were there".into() } else { format!("hooks removed: {}", removed.join(", ")) })
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -114,7 +114,7 @@ pub fn paint(app: &mut WordApp, painter: &egui::Painter, t: &Tokens, layout: &Do
             app.controls.button = Some((b, r.content_start()));
         }
     }
-    if app.controls.popup.as_ref().is_some_and(|p| current.as_ref().map_or(true, |c| c.content_start() != p.at)) {
+    if app.controls.popup.as_ref().is_some_and(|p| current.as_ref().is_none_or(|c| c.content_start() != p.at)) {
         app.controls.popup = None;
     }
 }

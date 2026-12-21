@@ -8,8 +8,6 @@ use crate::geom::{self, ArcKind, P};
 use crate::{Error, Frame, MAX_PATH_OPS};
 
 const EMF_SIGNATURE: u32 = 0x464D4520;
-/// Minimum valid header size for an EMF file.
-const EMF_MIN_HEADER_SIZE: usize = 88;
 /// Hundredths of a millimetre to points.
 const HMM_TO_PT: f64 = 72.0 / 2540.0;
 /// SRCCOPY, the plain copy of a bitmap.

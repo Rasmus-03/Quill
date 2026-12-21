@@ -8,7 +8,9 @@ pub type Submit = Box<dyn Fn(Vec<u8>, Settings, bool) -> std::sync::mpsc::Receiv
 /// Metadata for the app-owned commands. Inspecting it never discovers printers or submits.
 pub fn commands(app: &crate::WordApp) -> Vec<serde_json::Value> {
     use serde_json::json;
-    let enabled = app.services.print_native.is_some() || app.services.print.is_some();
+    // Metadata must report what submit would do: a submission needs a queue,
+    // and the test (and the product) refuse one with no printer selected.
+    let enabled = (app.services.print_native.is_some() && !app.printing.settings.printer.is_empty()) || app.services.print.is_some();
     let submit_params = "range?: all|current|selection|custom; pages?: string; parity?: all|odd|even; copies?: integer 1..999; collate?: bool. Native uses the selected printer, duplex and grayscale from ui.printSettings; omitted copies/collation use current settings. Browser printing opens its dialog. Submits only when explicitly executed.";
     vec![
         json!({"id":"ui.printSettings", "label":"Print settings", "location":"File › Print", "shortcut":null,
@@ -121,6 +123,9 @@ pub fn submit(app: &mut crate::WordApp, params: &serde_json::Value) -> Result<se
         return Err("printing to the system print dialog isn't available here; export a PDF instead".into());
     }
     let native = app.services.print_native.is_some();
+    if native && app.printing.settings.printer.is_empty() {
+        return Err("Select a printer in File > Print before submitting.".into());
+    }
     if native && !app.printing.ready() {
         return Err("Select an available printer in File > Print before submitting.".into());
     }

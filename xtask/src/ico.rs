@@ -26,7 +26,6 @@ pub fn pack(pngs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&1u16.to_le_bytes()); // type: icon
     out.extend_from_slice(&(pngs.len() as u16).to_le_bytes());
     let mut offset = 6 + 16 * pngs.len();
-    let max_offset = u32::MAX as usize;
     for png in pngs {
         let (w, h) = png_size(png)?;
         if w != h || w == 0 || w > 256 {
