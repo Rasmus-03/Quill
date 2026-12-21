@@ -51,6 +51,8 @@ fn main() {
     for l in lines {
         if let Some(p) = l.get("shot").and_then(|v| v.as_str()) {
             step_n(&mut harness, 4);
+            // A picture is taken after a few frames, so the window has finished drawing.
+            step_n(&mut harness, 10);
             match harness.render() {
                 Ok(img) => {
                     img.save(p).expect("save png");

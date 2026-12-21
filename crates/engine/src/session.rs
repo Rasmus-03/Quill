@@ -186,6 +186,10 @@ pub struct ViewState {
     pub synchronous_scrolling: bool,
     #[serde(default)]
     pub arrange_all: bool,
+    /// The windows this session draws (1 for the desktop app: no native multi-window yet).
+    /// Arrange All and Switch Windows report it, so a caller can see there is no second window.
+    #[serde(default = "one_window")]
+    pub window_count: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +201,10 @@ pub struct DictationState {
 
 fn on() -> bool {
     true
+}
+
+fn one_window() -> usize {
+    1
 }
 
 fn default_read_width() -> f32 {
@@ -253,6 +261,7 @@ impl Default for ViewState {
             side_by_side: false,
             synchronous_scrolling: false,
             arrange_all: false,
+            window_count: 1,
         }
     }
 }

@@ -1149,6 +1149,29 @@ impl WordApp {
                     }
                 }
                 "pasteSpecial" => self.dialog = Some(dialogs::Dialog::paste_special(self, req)),
+                "switchWindows" => {
+                    // The engine's view.switchWindows command returns the session's windows;
+                    // keep only real paths, since Switch opens the selected path in the session.
+                    let entries: Vec<(String, bool)> = req
+                        .get("windows")
+                        .and_then(Value::as_array)
+                        .map(|windows| {
+                            windows
+                                .iter()
+                                .filter_map(|w| {
+                                    let path = w.get("path").and_then(Value::as_str).unwrap_or("");
+                                    if path.is_empty() {
+                                        return None;
+                                    }
+                                    Some((path.to_string(), w.get("current").and_then(Value::as_bool).unwrap_or(false)))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let current = entries.iter().position(|(_, c)| *c).unwrap_or(0);
+                    let documents: Vec<String> = entries.into_iter().map(|(path, _)| path).collect();
+                    self.dialog = Some(dialogs::Dialog::SwitchWindows { documents, selected: current });
+                }
                 "mathVarPicker" => {
                     let command = req.get("command").and_then(Value::as_str).unwrap_or("math.isoler").to_string();
                     let vars: Vec<String> = req
@@ -1289,17 +1312,6 @@ impl WordApp {
             }
             "ui.dialog" => {
                 self.dialog = dialogs::Dialog::open(s("name").unwrap_or(""), self);
-                json!({"dialog": self.dialog.as_ref().map(|d| d.name())})
-            }
-            "view.switchWindows" => {
-                // Switch Windows opens the list of open documents; the list shows the
-                // document that is currently open, and selecting one switches to it.
-                let path = match self.session.path.clone() {
-                    Some(p) => p,
-                    None => return Some(Err("no document is open".into())),
-                };
-                let documents = vec![path.to_string_lossy().to_string()];
-                self.dialog = Some(dialogs::Dialog::SwitchWindows { documents, selected: 0 });
                 json!({"dialog": self.dialog.as_ref().map(|d| d.name())})
             }
             "ui.closeDialog" => {
@@ -2250,6 +2262,35 @@ mod tests {
         assert!(a.session.view.focus_mode);
         a.run("view.focus", json!({"value": false})).unwrap();
         assert!(!a.session.view.focus_mode);
+    }
+
+    /// Switch Windows reads the engine's window list: an untitled session has none, and a saved
+    /// document lists its path as the current window.
+    #[test]
+    fn switch_windows_uses_the_engine_window_list() {
+        let mut a = app();
+        a.run("view.switchWindows", json!({})).unwrap();
+        match &a.dialog {
+            Some(dialogs::Dialog::SwitchWindows { documents, selected }) => {
+                assert!(documents.is_empty(), "an untitled document has no saved window: {documents:?}");
+                assert_eq!(*selected, 0);
+            }
+            other => panic!("expected Switch Windows, got {:?}", other.as_ref().map(dialogs::Dialog::name)),
+        }
+        let dir = scratch("switchWindows");
+        let path = dir.join("one.docx");
+        let saved = path.to_string_lossy().to_string();
+        a.run("file.saveAs", json!({"path": saved})).unwrap();
+        a.dialog = None;
+        a.run("view.switchWindows", json!({})).unwrap();
+        match &a.dialog {
+            Some(dialogs::Dialog::SwitchWindows { documents, selected }) => {
+                assert_eq!(documents, &vec![saved]);
+                assert_eq!(*selected, 0);
+            }
+            other => panic!("expected Switch Windows, got {:?}", other.as_ref().map(dialogs::Dialog::name)),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// File › Options › Advanced › Animation: the caret's animation is a UI command, kept between

@@ -1581,6 +1581,19 @@ fn apply_font(app: &mut WordApp, d: &Dialog) {
 }
 
 /// Returns true to close.
+/// The path a Switch Windows click should open; the current window is not reloaded.
+fn switch_window_target(app: &WordApp, documents: &[String], selected: usize) -> Option<String> {
+    let current = app.session.path.as_ref().map(|p| p.to_string_lossy().to_string());
+    documents.get(selected).filter(|path| current.as_deref() != Some(path.as_str())).cloned()
+}
+
+/// Switch through the normal open command, so a dirty document asks before replacing it.
+fn perform_switch(app: &mut WordApp, target: Option<&str>) {
+    if let Some(path) = target {
+        let _ = app.run("file.open", serde_json::json!({ "path": path }));
+    }
+}
+
 fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     match d {
         Dialog::Font { font, font_ea, asian, size, bold, italic, underline, strike, sup, sub, small_caps, caps, hidden, color, spacing, .. } => {
@@ -1924,27 +1937,35 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         Dialog::SwitchWindows { documents, selected } => {
             ui.label(tl!("Switch Windows"));
             ui.separator();
-            ui.label(tl!("Select the document to switch to."));
-            let t = crate::theme::Tokens::get(ui.ctx());
-            for (i, path) in documents.iter().enumerate() {
-                let is_selected = i == *selected;
-                let label = path.split('/').next_back().unwrap_or(path);
-                let text = RichText::new(label).size(13.0);
-                let button = egui::Button::new(text).fill(if is_selected { t.accent } else { t.panel }).min_size(Vec2::new(0.0, 24.0));
-                let resp = ui.add_sized(Vec2::INFINITY, button);
-                if resp.clicked() {
-                    *selected = i;
+            if documents.is_empty() {
+                ui.label(tl!("No documents are open."));
+            } else {
+                ui.label(tl!("Select the document to switch to."));
+                let t = crate::theme::Tokens::get(ui.ctx());
+                for (i, path) in documents.iter().enumerate() {
+                    let is_selected = i == *selected;
+                    let label = path.split('/').next_back().unwrap_or(path);
+                    let text = RichText::new(label).size(13.0);
+                    let button = egui::Button::new(text).fill(if is_selected { t.accent } else { t.panel }).min_size(Vec2::new(0.0, 24.0));
+                    let resp = ui.add_sized(Vec2::INFINITY, button);
+                    if resp.clicked() {
+                        *selected = i;
+                    }
                 }
             }
+            let target = switch_window_target(app, documents, *selected);
+            let mut switch = false;
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let clicked = ui.button(tl!("Switch")).clicked();
-                if let Some(p) = documents.get(*selected).filter(|_| clicked) {
-                    let _ = app.session.run("file.open", &serde_json::json!({ "path": p }));
-                }
+                switch = ui.add_enabled(target.is_some(), egui::Button::new(tl!("Switch"))).clicked();
             });
             ui.add_space(6.0);
-            buttons(ui, tl!("Close")).0
+            if switch {
+                perform_switch(app, target.as_deref());
+                true
+            } else {
+                buttons(ui, tl!("Close")).0
+            }
         }
         Dialog::Enclose { style, text, shape } => {
             ui.horizontal(|ui| {
@@ -3566,6 +3587,23 @@ mod tests {
         let mut app = app_with("");
         let _ = app.run("ui.dialog", json!({"name": "dateTime"}));
         assert!(matches!(app.dialog, Some(Dialog::DateTime { .. })));
+    }
+
+    /// Switch Windows must not reload the current window from disk or bypass the unsaved-changes
+    /// prompt when another window is chosen.
+    #[test]
+    fn switch_windows_uses_the_normal_open_path_and_skips_current_window() {
+        let mut app = app_with("Edited text");
+        let first = "/tmp/wordcraft-first.docx".to_string();
+        let second = "/tmp/wordcraft-second.docx".to_string();
+        app.session.path = Some(std::path::PathBuf::from(&first));
+        app.session.dirty = true;
+        assert_eq!(switch_window_target(&app, std::slice::from_ref(&first), 0), None);
+        let target = switch_window_target(&app, std::slice::from_ref(&second), 0);
+        assert_eq!(target.as_deref(), Some(second.as_str()));
+        perform_switch(&mut app, target.as_deref());
+        assert_eq!(app.dialog.as_ref().map(Dialog::name), Some("saveChanges"));
+        assert!(app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("Edited text"));
     }
 
     fn app_with(text: &str) -> WordApp {
