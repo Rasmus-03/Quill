@@ -2622,13 +2622,47 @@ fn taylor(s: &mut Session, _: &Value) -> CmdResult {
     }
 }
 
-/// Middel/spredning via descriptive-pakken.
+/// Plain numeric list `[1, 2, 3]` → values; symbolic entries return None
+/// so Maxima handles them.
+fn plain_number_list(expr: &str) -> Option<Vec<f64>> {
+    let inner = expr.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut values = Vec::new();
+    for part in inner.split(',') {
+        let value = part.trim().parse::<f64>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        values.push(value);
+    }
+    (!values.is_empty()).then_some(values)
+}
+
+fn format_stat_value(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        return format!("{}", value as i64);
+    }
+    format!("{value:.10}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Middel/spredning: plain numeric lists use the local statistics module
+/// (no Maxima); symbolic input falls back to Maxima's descriptive package.
 fn stats_op(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
     let expr = dots_shallow(input.trim());
     check_maxima_safe_with(&expr, &def_names(s))?;
     if expr.is_empty() {
         return Err(err("Select e.g. \"[1, 2, 3, 4]\" first".to_string()));
+    }
+    if let Some(values) = plain_number_list(&expr) {
+        let stats = crate::cmd::statistics::descriptive(&values).map_err(|e| err(format!("Could not compute {what}: {e}")))?;
+        let answer = match maxima_fn {
+            "mean" => Some(stats.mean),
+            "std" => Some(stats.std),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            return apply_result(s, target, input.trim(), &format_stat_value(answer));
+        }
     }
     match batch(&stats_prelude(), &defs(s), &format!("{maxima_fn}({expr})")) {
         Ok(r) => apply_result(s, target, input.trim(), &trim_float_zeros(&r)),
@@ -2917,6 +2951,14 @@ mod tests {
         run(&mut s, "text.insert", json!({"text": "x", "raw": true}));
         let err = s.run("math.isoler", &json!({})).unwrap_err();
         assert!(err.to_string().contains("Place the cursor in an equation"));
+    }
+
+    #[test]
+    fn middel_plain_numbers_need_no_maxima() {
+        let mut s = s();
+        select_all(&mut s, "[1, 2, 3, 4]");
+        run(&mut s, "math.middel", json!({}));
+        assert!(text(&s).contains("2.5"), "got {}", text(&s));
     }
 
     #[test]
