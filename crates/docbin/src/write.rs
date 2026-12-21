@@ -1,6 +1,6 @@
 //! A minimal writer for the Word 97-2003 binary format ([MS-DOC]).
 //!
-//! It writes the document's text and paragraph breaks as a valid Word 97 `.doc`: a compound
+//! It writes the document's text and paragraph/page breaks as a valid Word 97 `.doc`: a compound
 //! file with a `WordDocument` stream (FIB + UTF-16 text) and a `0Table` stream (a one-piece
 //! `Clx`). Direct character and paragraph formatting, styles, tables, pictures and the other
 //! stories are not represented yet; they fall back to Normal when the file is opened again.
@@ -63,7 +63,7 @@ fn body_text(doc: &Document) -> String {
     for block in &doc.body {
         match &**block {
             Block::Para(p) => {
-                out.push_str(&p.plain_text());
+                out.push_str(&para_text(p));
                 out.push('\r');
             }
             Block::Table(t) => {
@@ -90,12 +90,23 @@ fn body_text(doc: &Document) -> String {
     out
 }
 
+fn para_text(p: &wordcraft_doc::Paragraph) -> String {
+    p.text
+        .chars()
+        .map(|c| match c {
+            '\u{000C}' => '\x0C',
+            '\u{000E}' => '\x0E',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Flatten nested blocks (a table cell may hold tables) to text separated by paragraph marks.
 fn text_of(blocks: &[std::sync::Arc<Block>], out: &mut String) {
     for block in blocks {
         match &**block {
             Block::Para(p) => {
-                out.push_str(&p.plain_text());
+                out.push_str(&para_text(p));
                 out.push('\r');
             }
             Block::Table(t) => {
@@ -199,5 +210,18 @@ mod tests {
         let d = doc(&["Template"]);
         let back = crate::read(&write_as(&d, true).unwrap()).unwrap();
         assert_eq!(back.plain_text(StoryRef::Body), "Template");
+    }
+
+    #[test]
+    fn page_and_column_breaks_round_trip() {
+        let mut d = Document::new();
+        let mut p = Paragraph::with_text("Before", CharProps::default());
+        p.text.push('\u{000C}');
+        p.text.push_str("After");
+        p.text.push('\u{000E}');
+        p.text.push_str("End");
+        d.body = vec![Arc::new(Block::Para(p))];
+        let back = crate::read(&write(&d).unwrap()).unwrap();
+        assert_eq!(back.plain_text(StoryRef::Body), "Before\u{000C}After\u{000E}End");
     }
 }
