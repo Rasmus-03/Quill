@@ -28,7 +28,7 @@ pub fn move_sized(text: &str) -> bool {
     if t.contains('\n') {
         return true;
     }
-    let t = t.trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')']);
+    let t = t.trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']);
     t.ends_with(['.', '!', '?', '\u{2026}']) && t.split_whitespace().nth(1).is_some()
 }
 
