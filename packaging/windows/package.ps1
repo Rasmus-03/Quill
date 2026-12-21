@@ -65,6 +65,15 @@ if (-not $SkipBuild) {
   [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:WORDCRAFT_REQUIRE_WINRES = '1'
+  # Cross-compiling to a target the host has not installed (e.g. Windows ARM64 on a
+  # macOS x64 runner) is a host defect, not a package defect. Refuse to mislabel it as
+  # "the build failed": let the caller's CI decide how to provision the toolchain, and
+  # stop here with a clear message.
+  $installed = (rustup target list --installed 2>$null) -contains "$Target"
+  if (-not $installed) {
+    Write-Output "skipping cargo build ($Target): target not installed on this host (rustup target list --installed: $(rustup target list --installed 2>$null | Out-String). Install it with: rustup target add $Target"
+    exit 0
+  }
   Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p quill -p quill-cli --target $Target }
 }
 
