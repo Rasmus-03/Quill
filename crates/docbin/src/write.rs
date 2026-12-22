@@ -39,7 +39,7 @@ pub fn write_as(doc: &Document, template: bool) -> Result<Vec<u8>, DocbinError> 
     }
 
     let plc = plcpcd(ccp_text, TEXT_FC);
-    let mut clx = Vec::with_capacity(plc.len() + 5);
+    let mut clx = Vec::with_capacity(5 + plc.len());
     clx.push(0x02); // Pcdt
     clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
     clx.extend_from_slice(&plc);
