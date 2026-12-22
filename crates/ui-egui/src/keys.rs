@@ -125,7 +125,7 @@ fn dispatch(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
     let reg = app.session.registry.clone();
     if let Some(spec) = app.session.keymap.resolve(&reg, &combo(m, name, true)) {
         // A caret command bound to a Shift-modified key extends the selection (#24).
-        let params = if m.shift { shift_variant_params(&spec.id).unwrap_or_else(|| json!({})) } else { json!({}) };
+        let params = if m.shift { shift_variant_params(spec.id).unwrap_or_else(|| json!({})) } else { json!({}) };
         let _ = app.run(spec.id, params);
         return true;
     }
