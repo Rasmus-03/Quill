@@ -12,7 +12,7 @@ pub(crate) fn normalize_unicode(expr: &str) -> String {
         ('\u{2079}', "9"),
     ];
     let c: Vec<char> = expr.chars().collect();
-    let mut out = String::with_capacity(expr.len() + 8);
+    let mut out = String::with_capacity(expr.len() + 16);
     let mut i = 0;
     while i < c.len() {
         let ch = c[i];
