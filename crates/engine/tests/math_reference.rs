@@ -18,7 +18,7 @@ fn run(session: &mut Session, command: &str) -> String {
 }
 
 fn assert_contains_one_of(actual: &str, expected: &[&str]) {
-    assert!(expected.iter().any(|needle| actual.contains(needle)), "expected one of {expected:?}, got {actual}");
+    assert!(expected.iter().any(|needle| actual.contains(needle)), "expected one of {expected:?}, got \"{actual}\"");
 }
 
 #[test]
