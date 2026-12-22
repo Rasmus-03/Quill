@@ -119,6 +119,27 @@ fn word_default_shortcuts_resolve() {
 }
 
 #[test]
+fn word_default_selection_keys_resolve() {
+    // Gap #24: the remaining Word default selection keys reach the caret commands.
+    let reg = cmd::registry();
+    let id = |k: &str| reg.by_shortcut(k).map(|c| c.id);
+    assert_eq!(id("Shift+Left"), Some("caret.left"));
+    assert_eq!(id("Shift+Right"), Some("caret.right"));
+    assert_eq!(id("Shift+Up"), Some("caret.up"));
+    assert_eq!(id("Shift+Down"), Some("caret.down"));
+    assert_eq!(id("Shift+Home"), Some("caret.home"));
+    assert_eq!(id("Shift+End"), Some("caret.end"));
+    assert_eq!(id("Shift+PageUp"), Some("caret.pageUp"));
+    assert_eq!(id("Shift+PageDown"), Some("caret.pageDown"));
+    assert_eq!(id("Mod+Shift+Left"), Some("caret.wordLeft"));
+    assert_eq!(id("Mod+Shift+Right"), Some("caret.wordRight"));
+    assert_eq!(id("Mod+Shift+Up"), Some("caret.paraUp"));
+    assert_eq!(id("Mod+Shift+Down"), Some("caret.paraDown"));
+    assert_eq!(id("Mod+Shift+Home"), Some("caret.docStart"));
+    assert_eq!(id("Mod+Shift+End"), Some("caret.docEnd"));
+}
+
+#[test]
 fn reset_shortcuts_remove_direct_formatting_but_keep_styles() {
     let mut s = s();
     run(&mut s, "text.insert", json!({"text": "Hello world"}));
