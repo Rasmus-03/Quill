@@ -22,7 +22,7 @@ agent control. This page is the summary; the assessment is
 | **Mainstream practitioner** | **~55%** | estimated: weekly-work depth × discounts for interaction (×0.93), stability (×0.90), file exchange (×0.90) |
 | **Essentials user** | **~63%** | estimated: core-feature depth × discounts for launch (×0.90), discoverability (×0.95), opening received files (×0.92) |
 | Remaining to **beta** | **~75–125 h** of Opus 5.5 agent wall-clock (open gaps #2–#7; gap #1 closed 2026-11-17) plus owner decisions | estimated |
-| Remaining to **full parity** with Word desktop | **~750–1,250 h** (70–80% parallelizable) | estimated |
+| Remaining to **full parity** with Word desktop | **~750–1,250 h** to ~100% (70–80% parallelizable; ~650–1,100 h reaches ~95%, per the audience table) | estimated |
 | Commands / tests / code | **688 engine commands** · **2,225 `#[test]` functions + 4 property blocks** · **210,641 lines of Rust** in 22 workspace packages | measured (source, 2026-12-22; `cargo xtask stats`, `CommandSpec::new` count) |
 | Releases | **v1.2.0** (2026-11-04): latest published GitHub release (macOS universal DMG and CLI zip); current `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is the Quill 1.2 release line | measured (GitHub, `Cargo.toml`, 2026-12-22) |
 | Open issues / PRs | **0 open issues · 1 open PR** (#3, Quill 1.2) | measured (GitHub, 2026-12-22) |
@@ -141,7 +141,7 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 
 | Date | What landed |
 |---|---|
-| 2026-12-22 | Word's default selection keys (t131): Shift+arrows/Home/End/PageUp/PageDown and Mod+Shift word, paragraph and document selection extend the caret selection; 158 commands bound to 193 key combinations (Linux and Windows measured), with gaps row 24 and ui-parity updated |
+| 2026-12-22 | Word's default selection keys (t131): Shift+arrows/Home/End/PageUp/PageDown and Mod+Shift word, paragraph and document selection extend the caret selection; 142 commands bound to 177 key combinations (live registry, `quill-cli commands --json`, 2026-12-22), with gaps row 24 and ui-parity updated |
 | 2026-12-08 | `.doc` writing (t081): a minimal Word 97-2003 writer saves the body's text and paragraph breaks as a valid compound file; the reader reopens it. Direct formatting, styles, tables, pictures and the other stories remain read-only, and Word 6/95 files are still refused |
 | 2026-11-23 | Draw › Ink to Shape now recognizes a one-stroke arrow drawn as a shaft to its tip and two wings; Ink to Math, pressure and rendering/editing Word InkML remain open |
 | 2026-11-23 | Chart Design can show or hide value-axis major gridlines on editable Quill charts (`chart.gridlines`); chart type, embedded workbook, other axis and series formatting remain open |
