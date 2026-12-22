@@ -1,6 +1,6 @@
 # Quill parity with Microsoft Word
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current state: measured counts refreshed (496/506 catalog, 688 commands, 2,225 tests, 210,641 lines, 56 dialogs, 142 commands / 177 key combinations, 19 UI / 4 proofing languages, 0 issues / 1 PR, v1.2.0); stale open-PR, corpus, printing and language evidence corrected; duplicate rows and duplicate Accessibility sentence cleaned; readiness estimates retained from 2026-10-10; previously trivial: Chart Design value-axis gridline visibility; objects grouping/ungrouping; previously minor: formatting revisions landed; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current state: measured counts refreshed (496/506 catalog, 688 commands, 2,226 tests, 210,726 lines, 56 dialogs, 142 commands / 177 key combinations, 19 UI / 4 proofing languages, 0 issues / 1 PR, v1.2.0); stale open-PR, corpus, printing and language evidence corrected; duplicate rows and duplicate Accessibility sentence cleaned; readiness estimates retained from 2026-10-10; previously trivial: Chart Design value-axis gridline visibility; objects grouping/ungrouping; previously minor: formatting revisions landed; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
 The authoritative assessment of how close Quill is to Microsoft Word. [`ROADMAP.md`](../ROADMAP.md)
 summarizes it; [`gaps.md`](gaps.md) itemizes every shortfall; the deep checklists are
@@ -22,8 +22,8 @@ The generated ribbon checklist is [`parity-checklist.md`](parity-checklist.md).
 | Remaining effort to beta | **~75–125 h** of Opus 5.5 agent wall-clock plus owner decisions: the open blocking beta list ([gaps.md](gaps.md) #2–#7; #1 closed 2026-11-17) | estimated |
 | Remaining effort to full parity with Word desktop | **~750–1,250 h** to ~100% (~650–1,100 h reaches ~95%, per the audience table) | estimated |
 | Commands | **688 engine commands** (+ `ui.*` commands in the front end) | measured (source count, 2026-12-22) |
-| Tests | **2,225 `#[test]` functions + 4 `proptest!` blocks** | measured (source count, `cargo xtask stats`, 2026-12-22) |
-| Code | **210,641 lines of Rust in 22 workspace packages** | measured (`cargo xtask stats`, 2026-12-22) |
+| Tests | **2,226 `#[test]` functions + 4 `proptest!` blocks** | measured (source count, `cargo xtask stats`, 2026-12-22) |
+| Code | **210,726 lines of Rust in 22 workspace packages** | measured (`cargo xtask stats`, 2026-12-22) |
 | Releases | **v1.2.0** published 2026-11-04 (latest GitHub release; macOS universal DMG and CLI zip); `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is Quill 1.2 | measured (GitHub, `Cargo.toml`, 2026-12-22) |
 | Tracker | **0 open issues · 1 open PR** (#3) | measured (GitHub, 2026-12-22) |
 

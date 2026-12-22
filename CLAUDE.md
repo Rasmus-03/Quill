@@ -4,7 +4,7 @@ WordCraft is a clean-room, open-source, Rust-native word processor targeting Mic
 
 ## Start every session here
 1. Read `plan/STATUS.md` (current milestone, next task), then the task in `plan/execution-plan.md` and the relevant `plan/architecture.md` section. `plan/` is gitignored (local only); if it's missing, start from `ROADMAP.md`, `docs/gaps.md` and `docs/roadmap.md` (Current focus).
-2. Quill's own release plan — shared, committed, and the place to take work from — is [`docs/release-plan-1.2.md`](docs/release-plan-1.2.md). It lists the workstreams (A build trust, B real documents, C Danish first, D presentation and identity, E parity wins), the files each item owns, what "done" means and the cost. Pick a row from §5 (who owns what) before you start, so two agents do not edit the same crate.
+2. Quill's own plan — shared, committed, and the place to take work from — is [`ROADMAP.md`](ROADMAP.md), with milestones and the current focus in [`docs/roadmap.md`](docs/roadmap.md) and the ranked work list in [`docs/gaps.md`](docs/gaps.md). Pick a task from the current focus before you start, so two agents do not edit the same crate.
 3. Follow the autonomous operation protocol (`plan/execution-plan.md` §5). Don't stop to ask unless a decision is genuinely the owner's (licensing, publishing, pushing to new remotes, secrets).
 
 ## Never crash

@@ -62,9 +62,16 @@ fn exact_tests(pkg: &str) -> Option<usize> {
     Some(String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.ends_with(": test")).count())
 }
 
-pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
+struct Row {
+    name: String,
+    counts: Counts,
+    exact: Option<usize>,
+}
+
+fn collect(exact: bool) -> Result<(Vec<Row>, Counts), String> {
     let meta = crate::metadata()?;
     let mut rows = Vec::new();
+    let mut total = Counts::default();
     for p in meta["packages"].as_array().into_iter().flatten() {
         let name = p["name"].as_str().unwrap_or("?").to_owned();
         let Some(dir) = p["manifest_path"].as_str().and_then(|m| Path::new(m).parent().map(Path::to_path_buf)) else {
@@ -72,18 +79,26 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
         };
         let mut c = Counts::default();
         walk(&dir, &mut c);
-        let ex = if exact { exact_tests(&name) } else { None };
-        rows.push((name, c, ex));
+        total.files += c.files;
+        total.lines += c.lines;
+        total.tests += c.tests;
+        total.proptests += c.proptests;
+        let harness = if exact { exact_tests(&name) } else { None };
+        rows.push(Row { name, counts: c, exact: harness });
     }
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((rows, total))
+}
 
+pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
+    let (rows, total) = collect(exact)?;
     let exact_col = if exact { format!(" {:>8}", "harness") } else { String::new() };
     println!("{:<26} {:>6} {:>8} {:>7} {:>10}{exact_col}", "crate", "files", "lines", "#[test]", "proptest!");
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
-    let mut total = Counts::default();
     let mut total_exact = 0;
-    for (name, c, ex) in &rows {
-        let ex_s = match (exact, ex) {
+    for row in &rows {
+        let c = row.counts;
+        let ex_s = match (exact, row.exact) {
             (false, _) => String::new(),
             (true, Some(n)) => {
                 total_exact += n;
@@ -91,11 +106,7 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
             }
             (true, None) => format!(" {:>8}", "error"),
         };
-        println!("{name:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", c.files, c.lines, c.tests, c.proptests);
-        total.files += c.files;
-        total.lines += c.lines;
-        total.tests += c.tests;
-        total.proptests += c.proptests;
+        println!("{:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", row.name, c.files, c.lines, c.tests, c.proptests);
     }
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
     let ex_s = if exact { format!(" {total_exact:>8}") } else { String::new() };
@@ -108,11 +119,80 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::count_tests;
+    use super::{collect, count_tests};
 
     #[test]
     fn counts_attributes_and_proptest_blocks() {
         let src = "#[test]\nfn a() {}\n// #[test] commented\n    #[test]\nfn b() {}\nproptest! {\n}\n";
         assert_eq!(count_tests(src), (2, 1));
+    }
+
+    fn thousands(n: usize) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// The headline tables in ROADMAP.md and docs/target-app-parity.md are what
+    /// `cargo xtask parity` and `cargo xtask stats` measure.
+    #[test]
+    fn status_document_headlines_match_the_code() {
+        let root = crate::root();
+        let parity = crate::parity::markdown().expect("quill-cli parity --markdown");
+        let header = parity.lines().find(|l| l.starts_with("**")).expect("the parity headline");
+        let rest = header.strip_prefix("**").and_then(|s| s.strip_suffix(".**")).expect("the parity headline format");
+        let (live, rest) = rest.split_once(" of ").expect("live of total");
+        let (total, rest) = rest.split_once(' ').expect("total");
+        let (_, pct) = rest.split_once('(').expect("percent");
+        let pct = pct.strip_suffix("%)").expect("a percent");
+        let catalog = format!("**{live} / {total} ({pct}%)**");
+        let checklist = std::fs::read_to_string(root.join("docs/parity-checklist.md")).expect("docs/parity-checklist.md");
+        assert_eq!(checklist, parity, "docs/parity-checklist.md is stale; run `cargo xtask parity`");
+        let (rows, counts) = collect(false).expect("cargo xtask stats totals");
+        let packages = rows.len();
+        let tests = thousands(counts.tests);
+        // `count_tests` counts literal `#[test]` text too, so build the needle attribute in parts.
+        let test_attr = concat!("#[", "test]");
+        let props = counts.proptests;
+        let lines = thousands(counts.lines);
+        let roadmap = std::fs::read_to_string(root.join("ROADMAP.md")).expect("ROADMAP.md");
+        let target = std::fs::read_to_string(root.join("docs/target-app-parity.md")).expect("docs/target-app-parity.md");
+        let status = target.lines().find(|l| l.starts_with("> **Last reviewed:**")).expect("docs/target-app-parity.md status line");
+        let checks = [
+            (
+                "ROADMAP.md",
+                roadmap.as_str(),
+                vec![
+                    catalog.clone(),
+                    format!("**{tests} `{test_attr}` functions + {props} property blocks**"),
+                    format!("**{lines} lines of Rust** in {packages} workspace packages"),
+                ],
+            ),
+            (
+                "docs/target-app-parity.md",
+                target.as_str(),
+                vec![
+                    catalog,
+                    format!("**{tests} `{test_attr}` functions + {props} `proptest!` blocks**"),
+                    format!("**{lines} lines of Rust in {packages} workspace packages**"),
+                ],
+            ),
+            (
+                "docs/target-app-parity.md status line",
+                status,
+                vec![format!("{live}/{total} catalog"), format!("{tests} tests"), format!("{lines} lines")],
+            ),
+        ];
+        for (name, doc, needles) in checks {
+            for needle in needles {
+                assert!(doc.contains(&needle), "{name} lacks {needle:?}; update it from `cargo xtask parity` and `cargo xtask stats`");
+            }
+        }
     }
 }

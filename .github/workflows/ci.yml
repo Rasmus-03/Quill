@@ -40,6 +40,10 @@ jobs:
       - name: Tests (lib)
         run: cargo test --workspace --lib
 
+      # `--lib` skips xtask because it is a binary; its unit tests run on their own.
+      - name: Tests (xtask)
+        run: cargo test -p xtask
+
       # `--lib` skips the engine's tests/ directory (save and macro regressions).
       - name: Tests (engine integration)
         run: cargo test -p wordcraft-engine --tests
