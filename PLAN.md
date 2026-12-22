@@ -1,4 +1,4 @@
-# WordCraft real-time collaboration server
+# Quill real-time collaboration server
 
 ## What this implements
 

@@ -1,31 +1,33 @@
-# WordCraft parity with Microsoft Word
+# Quill parity with Microsoft Word
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-23 · **Change:** trivial (Chart Design value-axis gridline visibility; objects: grouping and ungrouping are implemented and remaining #10 gaps corrected; previously trivial: table border drags with Ctrl and Alt, from the left edge and of selected cells, #711; previously trivial: table column and row markers on the rulers, #700; previously trivial: table borders and the resize handle drag on the page, #217; previously trivial: all 12 bibliography styles, #383; previously trivial: formatting revisions landed, #41; previously trivial: Draw Table and Eraser landed, #303; previously minor: readiness table with hours per audience; full number back to the additive weighted sum, 60%; mainstream and essentials numbers added; alpha gate checked; previously major: full re-measure against Word for Mac 16.113.4; replaces the parity tables that lived in ROADMAP.md) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current state: measured counts refreshed (496/506 catalog, 688 commands, 2,225 tests, 210,641 lines, 56 dialogs, 193 key combinations, 19 UI / 4 proofing languages, 0 issues / 1 PR, v1.2.0); stale open-PR, corpus, printing and language evidence corrected; duplicate rows and duplicate Accessibility sentence cleaned; readiness estimates retained from 2026-10-10; previously trivial: Chart Design value-axis gridline visibility; objects grouping/ungrouping; previously minor: formatting revisions landed; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
-The authoritative assessment of how close WordCraft is to Microsoft Word. [`ROADMAP.md`](../ROADMAP.md)
+The authoritative assessment of how close Quill is to Microsoft Word. [`ROADMAP.md`](../ROADMAP.md)
 summarizes it; [`gaps.md`](gaps.md) itemizes every shortfall; the deep checklists are
 [`file-format-parity.md`](file-format-parity.md), [`layout-parity.md`](layout-parity.md),
 [`typing-parity.md`](typing-parity.md), [`ui-parity.md`](ui-parity.md),
 [`hardware-parity.md`](hardware-parity.md) and [`localization-parity.md`](localization-parity.md).
 The generated ribbon checklist is [`parity-checklist.md`](parity-checklist.md).
 
-## Headline (2026-10-10, origin/main `a99dddc`, v0.4.0 + ~90 merged PRs)
+## Headline (measured 2026-12-22; readiness estimates 2026-10-10)
 
 | Number | Value | Kind |
 |---|---|---|
-| Ribbon/menu catalog coverage | **487 / 502 (97.0%)** | **measured**: `cargo xtask parity` (re-derived this pass from `crates/engine/src/catalog.rs` against every `CommandSpec::new` id in the source; identical to the checked-in `parity-checklist.md`) |
-| Feature breadth (weighted, beyond the ribbon: dialog options, citation styles, proofing languages, chart types, UI languages) | **~80%** | estimated |
-| Feature depth (weighted by use, table below) | **~68%** | estimated |
+| Ribbon/menu catalog coverage | **496 / 506 (98.0%)** | **measured**: `cargo xtask parity` (catalog in `crates/engine/src/catalog.rs` compared with live command registry; identical to the generated `parity-checklist.md`) |
+| Feature breadth (weighted, beyond the ribbon: dialog options, citation styles, proofing languages, chart types, UI languages) | **~80%** | estimated (retained from 2026-10-10) |
+| Feature depth (weighted by use, table below) | **~68%** | estimated (retained from 2026-10-10) |
 | **Ready for real work** (full target) | **~60%** (range 55–63%) | estimated: weighted sum over the dimension table ([By dimension](#by-dimension)) |
 | **Mainstream practitioner** | **~55%** | estimated, same method |
 | **Essentials user** | **~63%** | estimated, same method |
-| Remaining effort to beta | **~150–230 h** of Opus 5.5 agent wall-clock: the blocking beta list ([gaps.md](gaps.md) #1–#7), which lifts file formats, layout, stability and UI enough to reach ~75% | estimated |
+| Remaining effort to beta | **~75–125 h** of Opus 5.5 agent wall-clock plus owner decisions: the open blocking beta list ([gaps.md](gaps.md) #2–#7; #1 closed 2026-11-17) | estimated |
 | Remaining effort to full parity with Word desktop | **~750–1,250 h** | estimated |
-| Commands | 431 engine commands (+ `ui.*` commands in the front end) | measured (source count) |
-| Tests | 852 `#[test]` functions + 10 `proptest!` blocks | measured (source count) |
-| Code | ~88,700 lines of Rust in 15 crates, 3 apps and xtask | measured (`wc -l`) |
+| Commands | **688 engine commands** (+ `ui.*` commands in the front end) | measured (source count, 2026-12-22) |
+| Tests | **2,225 `#[test]` functions + 4 `proptest!` blocks** | measured (source count, `cargo xtask stats`, 2026-12-22) |
+| Code | **210,641 lines of Rust in 22 workspace packages** | measured (`cargo xtask stats`, 2026-12-22) |
+| Releases | **v1.2.0** published 2026-11-04 (latest GitHub release; macOS universal DMG and CLI zip); `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is Quill 1.2 | measured (GitHub, `Cargo.toml`, 2026-12-22) |
+| Tracker | **0 open issues · 1 open PR** (#3) | measured (GitHub, 2026-12-22) |
 
-**Stage: alpha.** All six core workflows pass the [alpha gate](roadmap.md#alpha-gate-core-workflows); see [`ROADMAP.md`](../ROADMAP.md) for why it isn't beta, and the distance.
+**Stage: alpha.** All six core workflows pass the [alpha gate](roadmap.md#alpha-gate-core-workflows); see [`ROADMAP.md`](../ROADMAP.md) for why it isn't beta, and the distance. The parity percentages and hours below are the 2026-10-10 estimates retained for comparability; measured counts and evidence notes are current to 2026-12-22.
 
 ## What we measured against
 
@@ -42,42 +44,43 @@ The generated ribbon checklist is [`parity-checklist.md`](parity-checklist.md).
 - Word's file formats, ribbon, dialogs and keyboard shortcuts from Microsoft's public documentation
   and our knowledge of Word for Windows and Mac (Microsoft 365). Windows-only features (PDF Reflow
   open, Works/WordPerfect import) are counted, because a Word user on Windows expects them.
-- WordCraft as it is on origin/main today: source (catalog, command registry, readers/writers,
-  layout), tests, the i18n catalogs, open issues (62) and open PRs (~45), git history.
-- **Not done this pass:** opening real-world .docx files in both apps and comparing pages. There is
-  no real-world corpus in the repo (Word-produced files can't be committed), and the disk budget
-  ruled out building. That comparison is the first gap in [`gaps.md`](gaps.md).
+- Quill as it is on origin/main today (refreshed 2026-12-22): source (catalog, command registry,
+  readers/writers, layout), tests, the i18n catalogs, 0 open issues and 1 open PR (#3), git history.
+  At the 2026-10-10 baseline the tracker had 62 open issues and ~45 open PRs.
+- **Corpus status:** the 2026-10-10 re-measure did not open real-world `.docx` files in both apps.
+  The 71-file Apache POI corpus has since landed (`corpus/docx/`, fetched separately) and passes
+  read→write→read with zero losses (gap #1 closed 2026-11-17); 26 Word-refused files remain
+  refused. A page-by-page Word comparison harness remains open under gap #4.
 
 ## Feature areas
 
 Percent is depth and fidelity against Word, not presence. Weight is our estimate of the share of a
 typical Word user's time spent in the area (sums to 100). Hours are Opus 5.5 agent wall-clock to
-full parity for the area.
+full parity for the area. Parity and hours are the 2026-10-10 estimates retained for comparability;
+the Evidence column is current to 2026-12-22.
 
 | Area | Weight | Parity | Was (2026-10-06) | Hours | Evidence and what's missing |
 |---|---|---|---|---|---|
-| Typing, selection, clipboard, undo, find/replace | 12 | 85% | 85% | 8–12 | Typing parity pinned by `tests_typing.rs` ([typing-parity.md](typing-parity.md)). Paste Special (#235), Advanced Find (#234) and Column Selection (#237) landed; Clipboard pane still missing (PR #264 open). |
-| Character and paragraph formatting | 11 | 82% | 85% | 8–12 | Nearly every property, Font/Paragraph dialogs, character border, Phonetic Guide (#288), Enclose Characters (#297). Missing: Asian Typography, kerning/ligature/stylistic-set options in the Font dialog's Advanced tab. |
-| Styles and themes | 8 | 74% | 75% | 8–12 | Gallery, pane, create/modify, style sets, themes. Style Inspector landed (#236). Missing: Manage Styles (#270 open), style separators, linked-style edge cases; Word ships 11 Quick Style sets plus dozens of themes, we ship our own smaller set. |
+| Typing, selection, clipboard, undo, find/replace | 12 | 85% | 85% | 8–12 | Typing parity pinned by `tests_typing.rs` ([typing-parity.md](typing-parity.md)). Paste Special (#235), Advanced Find (#234), Column Selection (#237) and the Clipboard pane (#264) landed; 158 commands are bound to 193 key combinations (measured Linux/Windows, t131). |
+| Character and paragraph formatting | 11 | 82% | 85% | 8–12 | Nearly every property, Font/Paragraph dialogs, character border, Phonetic Guide (#288), Enclose Characters (#297). Asian typography options landed (#271); missing: kerning/ligature/stylistic-set options in the Font dialog's Advanced tab. |
+| Styles and themes | 8 | 74% | 75% | 8–12 | Gallery, pane, create/modify, style sets, themes. Style Inspector (#236) and Manage Styles (#270) landed. Missing: style separators, linked-style edge cases; Word ships 11 Quick Style sets plus dozens of themes, we ship our own smaller set. |
 | Lists | 6 | 78% | 75% | 5–8 | Bullets, numbering, multilevel, restart, `w:lvlOverride` levels (#134), Word's list AutoFormat and Enter/Backspace behaviour. Missing: Define New Multilevel List dialog depth, list styles, legal numbering edge cases. |
 | Tables | 8 | 76% | 72% | 10–16 | Merge/split, styles (cell text takes style formatting, #104), custom table styles saved in the .docx (#256), Word 2013 edge, floating tables, rows split across pages, sort, formula, cell gridlines (#243), Draw Table and Eraser (#303). Missing: splitting or erasing around vertically merged cells, nested-table polish. Dragging column and row borders and the resize handle on the page (#217) and the column and row markers on the rulers (#700) landed, with Word's Ctrl, Alt, left-edge and selected-cells drags (#711), and so did selecting columns, rows and cells, the "+" insert buttons, the move handle and double-click AutoFit on the page, Select Column, and drags and Shift+arrows over cells selecting whole cells; right-clicking a cell offers the table's commands, following the selection as in Word (Delete Cells, Rows, Columns or Table, Merge and Split Cells, Distribute, AutoFit, Text Direction, Insert Caption…, Table Properties…); cell text direction landed (#245). |
-| Page layout and sections | 7 | 70% | 72% | 12–20 | Margins, size, columns, breaks, page borders, line numbers, vertical alignment, drop caps, hyphenation. Columns don't balance; RTL sections missing. Vertical sections (tbRl/btLr) landed (#491). Detail: [layout-parity.md](layout-parity.md). |
-| Headers, footers, page numbers, fields | 5 | 70% | 70% | 8–12 | First/even/odd, link to previous, TOC as an updatable field (#52), cross-references to real bookmarks (#227). Field coverage is a subset of Word's ~90 field codes; Field dialog missing. |
+| Page layout and sections | 7 | 70% | 72% | 12–20 | Margins, size, columns, breaks, page borders, line numbers, vertical alignment, drop caps, hyphenation. Columns balance before continuous section breaks (#350); RTL tables and sections (#362) and vertical sections (tbRl/btLr, #491) landed. Remaining pagination gaps are in gap #4 and [layout-parity.md](layout-parity.md). |
+| Headers, footers, page numbers, fields | 5 | 70% | 70% | 8–12 | First/even/odd, link to previous, TOC as an updatable field (#52), cross-references to real bookmarks (#227). Field coverage is a subset of Word's ~90 field codes; Field dialog and field-code editing landed (#321, #339). |
 | Footnotes and endnotes | 3 | 60% | 60% | 3–5 | Placed and editable, numbers from Word files (#103); long notes continue onto the next page under the continuation separator (#352). Footnote and Endnote dialog with options per section: below text, end of section, number format, start at, restart each section or page, custom mark, convert (#385). |
-| References (TOC, citations, bibliography, captions, index, TOA) | 5 | 65% | 60% | 12–20 | Working first versions, Zotero integration (#189), Zotero/Mendeley `ADDIN` fields round-trip. Caption, Index, Mark Entry, Custom TOC and Create/Edit Source dialogs; updates honour the TOC (`\o \u \t \f \n \p \h`), INDEX (`\c \e \h \r`), XE (`\b \i \t \r`) and SEQ/STYLEREF chapter switches (#402). All 12 of Word's bibliography styles (APA, MLA, Chicago, IEEE, Harvard, ISO 690 author-date and numerical, Turabian, GB/T 7714, GOST name and title sort, SIST02; #383); bibliography sources not yet in DOCX (#169 open). |
-| Review (proofing UI, comments, track changes, compare, protect) | 8 | 72% | 75% | 15–25 | Comment balloons, tracked insert/delete incl. paragraph marks (#244, #125), Compare / Combine with comparison settings (case, white space, formatting, tables, word or character level, #412), Restrict Editing pane with formatting and editing restrictions, exceptions for everyone and a password (#412). Formatting revisions (#41): kept in DOCX, recorded while tracking, accepted/rejected, "Formatted: …" balloons and change bars. Moves (#400): kept in DOCX, recorded on a tracked cut and paste, accepted/rejected at either end, green markup and "Moved from/to" balloons. Show revisions in balloons takes tracked deletions in the body out of the text into "Deleted: …" balloons (insertions stay inline, as in Word; deletions in headers, footers, notes and text boxes, and in print and PDF, stay inline). Missing: drag-and-drop moves, insert/delete balloons, Translate, Block Authors, modern comment threads/mentions. Lowered: these gaps are confirmed by source (no `rPrChange` anywhere). |
-| Proofing (spelling, grammar, thesaurus, languages) | 5 | 42% | (in Review) | 20–40 | English, Polish and Portuguese, chosen per run from its language (`w:lang`): English word list (Moby plus our supplement of modern words such as "desktop", #520) and rule-based grammar; Polish against the installed Hunspell dictionary through a Hunspell-style affix engine, Polish grammar rules and TeX hyphenation patterns (2026-10-10); Portuguese (pt-BR) against the installed VERO Hunspell dictionary — the affix engine reads its `FLAG UTF-8` flags, continuation classes and forbidden spellings — with accent-first suggestions, conservative grammar rules and TeX patterns (2026-10-12). Other languages are left unmarked. The custom dictionary persists across sessions (#40). Word ships 120 proofing tools for ~50 languages plus Editor (style refinements, similarity). Issues #25, #40, #100. |
-| Mailings | 2 | 70% | 70% | 6–10 | Mail merge from CSV, fields, rules (IF, SKIPIF, NEXT, NEXTIF, evaluated alike in preview and merge), fields in headers/footers (one section per letter), preview, envelopes, labels. Select Recipients takes a typed list or CSV (#247); no Excel/Outlook/Contacts data sources, no email merge. |
+| References (TOC, citations, bibliography, captions, index, TOA) | 5 | 65% | 60% | 12–20 | Working first versions, Zotero integration (#189), Zotero/Mendeley `ADDIN` fields round-trip. Caption, Index, Mark Entry, Custom TOC and Create/Edit Source dialogs; updates honour the TOC (`\o \u \t \f \n \p \h`), INDEX (`\c \e \h \r`), XE (`\b \i \t \r`) and SEQ/STYLEREF chapter switches (#402). All 12 of Word's bibliography styles (APA, MLA, Chicago, IEEE, Harvard, ISO 690 author-date and numerical, Turabian, GB/T 7714, GOST name and title sort, SIST02; #383); bibliography sources not yet in DOCX (#169). |
+| Review (proofing UI, comments, track changes, compare, protect) | 8 | 72% | 75% | 15–25 | Comment balloons, tracked insert/delete incl. paragraph marks (#244, #125), Compare / Combine with comparison settings (case, white space, formatting, tables, word or character level, #412), Restrict Editing pane with formatting and editing restrictions, exceptions for everyone and a password (#412). Formatting revisions (#41): kept in DOCX, recorded while tracking, accepted/rejected, "Formatted: …" balloons and change bars. Moves (#400): kept in DOCX, recorded on a tracked cut and paste, accepted/rejected at either end, green markup and "Moved from/to" balloons. Show revisions in balloons takes tracked deletions in the body out of the text into "Deleted: …" balloons (insertions stay inline, as in Word; deletions in headers, footers, notes and text boxes, and in print and PDF, stay inline). Missing: drag-and-drop moves, move options, tracked style/table/section changes (#5), insert/delete balloons, Translate, Block Authors, modern comment threads/mentions. |
+| Proofing (spelling, grammar, thesaurus, languages) | 5 | 42% | (in Review) | 20–40 | English, Polish, Portuguese (pt-BR) and Thai (spelling only), chosen per run from its language (`w:lang`): English word list (Moby plus our supplement of modern words such as "desktop", #520) and rule-based grammar; Polish against the installed Hunspell dictionary through a Hunspell-style affix engine, Polish grammar rules and TeX hyphenation patterns (2026-10-10); Portuguese (pt-BR) against the installed VERO Hunspell dictionary — the affix engine reads its `FLAG UTF-8` flags, continuation classes and forbidden spellings — with accent-first suggestions, conservative grammar rules and TeX patterns (2026-10-12). Thai spelling landed 2026-11-23 (#25); Thai grammar and hyphenation remain unsupported. Other languages are left unmarked. The custom dictionary persists across sessions (#40). Word ships 120 proofing tools for ~50 languages plus Editor (style refinements, similarity). Issues #25, #40, #100. |
 | Pictures, shapes, text boxes, WordArt | 6 | 60% | 60% | 20–30 | Insert, crop, recolour, styles, floating placement like Word (#136), wrap (square/top-bottom/behind/front and contour #354), text boxes edit and overflow (#46), VML text boxes (#242), free rotation and flips (#332), text direction/alignment and linked text boxes (#369), group/ungroup floating pictures, shapes and text boxes (#267), WordArt fills, outline, shadow, glow, reflection and Transform warps (#416), shape effects, and connectors glued and re-routed when shapes move (#416). Drawing Canvas and original Icons (#309, #344). Missing: editing text inside a freely rotated text box, 3-D shape/WordArt effects, automatic connector routing around shapes, dragging members inside a Drawing Canvas, online pictures, screenshot. |
 | Mailings | 2 | 70% | 70% | 6–10 | Mail merge from CSV/TSV/text files, typed lists, and Excel/OpenDocument sheets; fields, rules (IF, SKIPIF, NEXT, NEXTIF, evaluated alike in preview and merge), fields in headers/footers (one section per letter), preview, envelopes and labels. Select Recipients reads .csv/.tsv/.txt (#247) or a sheet of an Excel (.xlsx/.xlsm) or OpenDocument (.ods) workbook, with Select Table to pick the sheet (#334); no Outlook/Contacts/Access or database sources, no email merge. |
-| Pictures, shapes, text boxes, WordArt | 6 | 60% | 60% | 20–30 | Insert, crop, recolour, styles, floating placement like Word (#136), wrap (square/top-bottom/behind/front), text boxes edit and overflow (#46), VML text boxes (#242), free rotation and flips with a rotation handle (#332), text-box text direction (90°, 270°, stacked), Align Text and linked text boxes (#369), Icons: an original icon library drawn in code with a searchable picker, inserted as pictures and recoloured with Icon Color (#309), Drawing Canvas with Fit/Expand/Scale and DOCX `wpc:wpc` (#344; members edited by command, not yet dragged inside the canvas; the canvas rotates and flips as a whole). Missing: tight/through contour wrap, text in a freely rotated text box, group (#267 open), shape effects, WordArt, connectors, online pictures, screenshot. |
-| Equations | 1 | 75% | 20% (with Draw) | 4–8 | OMML read/write, OpenType MATH layout, in-place editor with an Equation tab (#191). Missing: line breaking of long display equations, ink equations. |
-| Charts, SmartArt, Draw/ink, 3D models, icons | 4 | 3% | (20% with equations) | 70–110 | Icons landed (#309; an original library drawn in code). Draw: pens, pencil, highlighter, stroke eraser and Hide Ink (#307), ink saved as DrawingML freeforms; Lasso Select (move, recolour, delete and UI interaction), Add Pen gallery, Ink to Shape (line, rectangle, ellipse, triangle, polygon) and Ink Replay (#395); Ink to Math, pressure and Word's own InkML missing; charts: Insert › Chart makes column, bar (clustered and stacked), line, area, pie, doughnut and scatter charts with Chart Design (change type, Edit Data grid, title, legend, data labels, value-axis gridline visibility) and saves them as real chart parts (#409); charts from Word are drawn (#292) and kept on save (#319) but stay read-only; SmartArt is drawn and kept (#292, #319); Insert › SmartArt (#497) creates and edits list, process, cycle, hierarchy, pyramid, radial, matrix and Venn graphics with our own layouts, a Text Pane and the SmartArt Design tab, saved as diagram parts with the drawing; SmartArt from other programs stays read-only. |
+| Equations | 1 | 75% | 20% (with Draw) | 4–8 | OMML read/write, OpenType MATH layout, in-place editor with an Equation tab (#191). Missing: ink equations (#29); long display equation line breaking landed (#326). |
+| Charts, SmartArt, Draw/ink, 3D models, icons | 4 | 3% | (20% with equations) | 70–110 | Icons landed (#309; an original library drawn in code). Draw: pens, pencil, highlighter, stroke eraser and Hide Ink (#307), ink saved as DrawingML freeforms; Lasso Select (move, recolour, delete and UI interaction), Add Pen gallery, Ink to Shape (line, rectangle, ellipse, triangle, polygon; one-stroke arrow heads, 2026-11-23) and Ink Replay (#395); Ink to Math, pressure and Word's own InkML missing; charts: Insert › Chart makes column, bar (clustered and stacked), line, area, pie, doughnut and scatter charts with Chart Design (change type, Edit Data grid, title, legend, data labels, value-axis gridline visibility) and saves them as real chart parts (#409); charts from Word are drawn (#292) and kept on save (#319) but stay read-only; SmartArt is drawn and kept (#292, #319); Insert › SmartArt (#497) creates and edits list, process, cycle, hierarchy, pyramid, radial, matrix and Venn graphics with our own layouts, a Text Pane and the SmartArt Design tab, saved as diagram parts with the drawing; SmartArt from other programs stays read-only. |
 | View (modes, zoom, panes, windows) | 3 | 72% | 70% | 6–10 | Print/web/draft/read/focus, dark page (#194), pages side by side when zoomed out (#251), navigation pane; Outline view with the Outlining tab (#493). View Side by Side, Synchronous Scrolling, Arrange All and Switch Windows are registered, stateful and exposed in the View ribbon; native multi-window orchestration, Master Document and Immersive Reader depth remain limited. |
-| Backstage, printing, options | 3 | 58% | 55% | 12–20 | New/Home pages (#254), save prompts (#151), web printing via the browser (#209). Desktop printing still goes through PDF; Options has a fraction of Word's panes. |
-| Right-to-left and complex scripts | 1 | 50% | 55% | 15–25 | UAX #9, Arabic shaping, RTL paragraphs (#207). No RTL sections/tables, kashida justification or mirrored UI; open bug reports (#215, #211, #199, #66, #63, #48, #19) need re-testing against #207. |
-| East Asian typography | 1 | 25% | not rated | 13–22 | IME input works (winit fixes pending, #155–#164). Vertical text in sections, text boxes and cells with upright ideographs (#491; no `vert` glyph alternates). Ruby/Phonetic Guide with DOCX round trip (#288); document grid (lines per page, characters per line, #391). No `w:eastAsianLayout`, enclose characters, Asian line-break options. |
-| Accessibility | 1 | 50% | not rated | 10–18 | AccessKit enabled in eframe. Alt Text pane for pictures, shapes, text boxes, groups, charts and tables with Mark as decorative, all round-tripping in DOCX (#386). The Accessibility pane groups errors, warnings and tips with jump-to and one-click fixes; rules for alt text, heading order, header rows, blank table rows/columns, merged cells, low contrast (WCAG ratio), floating objects and blank paragraphs. Screen-reader access to the document canvas is still untested (#18); no reading-order tools. The document canvas describes its text, headings, lists, tables, links, pictures and caret to screen readers through AccessKit (#488). |
+| Backstage, printing, options | 3 | 58% | 55% | 12–20 | New/Home pages (#254), save prompts (#151), web printing via the browser (#209); Options panes landed (#485). Desktop File › Print submits PDF jobs through craft-print with printer choice, copies, collation, duplex and grayscale (#641); driver tray/options and pages per sheet remain (gap #6), and dialog depth remains gap #7. |
+| Right-to-left and complex scripts | 1 | 50% | 55% | 15–25 | UAX #9, Arabic shaping, RTL paragraphs (#207), RTL tables and sections (#362). Missing: kashida justification, RTL in HTML/ODT/RTF and a mirrored UI; older RTL reports (#215, #211, #199, #66, #63, #48, #19) still need re-testing against #207. |
+| East Asian typography | 1 | 25% | not rated | 13–22 | IME input works (winit fixes pending, #155–#164). Vertical text in sections, text boxes and cells with upright ideographs (#491; no `vert` glyph alternates). Ruby/Phonetic Guide with DOCX round trip (#288); document grid (lines per page, characters per line, #391); Enclose Characters (#297) and Asian typography flags (kinsoku, line-break and spacing options) land in dialog and round-trip. |
+| Accessibility | 1 | 50% | not rated | 10–18 | AccessKit enabled in eframe. Alt Text pane for pictures, shapes, text boxes, groups, charts and tables with Mark as decorative, all round-tripping in DOCX (#386). The Accessibility pane groups errors, warnings and tips with jump-to and one-click fixes; rules for alt text, heading order, header rows, blank table rows/columns, merged cells, low contrast (WCAG ratio), floating objects and blank paragraphs. Screen-reader access to the document canvas is untested with real screen readers (#18, gaps.md); no reading-order tools. |
 | Agent control (CLI, MCP, control channel, macro record/playback) | 0 | beyond Word | 100%+ | — | Every action is a command id usable from CLI, MCP and a keyed control port. Word has VBA and Office.js instead (see Ecosystem). |
 
 Weighted feature depth: **~68%** (Σ weight × parity / 100 over the table).
@@ -105,16 +108,16 @@ h), pictures and tables (12–18 h), spelling depth (8–12 h), polish (10–20 
 
 | Discount | Mainstream | Essentials | Evidence |
 |---|---|---|---|
-| Interaction fidelity | ×0.93 | — | Typing pinned to Word (`tests_typing.rs`), ribbon, keytips, mini-toolbar; but 16 modal dialogs against Word's ~100, 125 of ~250 shortcuts, picture/shape handling complaints (#82, #142), lines wrap differently without an Aptos-metric font |
+| Interaction fidelity | ×0.93 | — | Typing pinned to Word (`tests_typing.rs`), ribbon, keytips, mini-toolbar, ribbon/keyboard customization; but 56 modal dialogs against Word's ~100, 158 commands bound to 193 key combinations (~250 Word shortcuts), picture/shape handling reports (#82, #142), lines wrap differently without an Aptos-metric font |
 | Discoverability and UI clarity | — | ×0.95 | Word-style ribbon a Word user already knows, command search, keytips; some newer pane strings and tooltips terse or untranslated |
-| Stability on real machines | ×0.90 | ×0.90 (launch and install) | Never-crash standard, hostile-param fuzzing, panic guard; but open startup crash on Intel UHD (#170), freezes (#77, #59, #31), Windows writes fail without admin (#218), installer conflicts with other Crafting Apps (#64, #73, #106, #51); 5 days of field history |
-| Exchanging files with Word users | ×0.90 | ×0.92 (opening files people send) | Word opens our .docx; `.doc` import; but no real-world corpus test, charts/SmartArt/OLE dropped silently, pagination differs (Aptos metrics, compat modes read but legacy untested). Simple documents, which are most of what a casual user receives, come through well; double-click open on macOS is fixed on main but not yet released (#223, #279) |
+| Stability on real machines | ×0.90 | ×0.90 (launch and install) | Never-crash standard, hostile-param fuzzing, panic guard; the October reports of a startup crash on Intel UHD (#170), freezes (#77, #59, #31) and Windows write failure without admin (#218) are closed (0 open issues, 1 open PR on 2026-12-22) but fixes need real-hardware verification; no soak test; field history since 2026-10-05 |
+| Exchanging files with Word users | ×0.90 | ×0.92 (opening files people send) | Word opens our `.docx`; the 71-file real-world corpus round-trips with zero losses (gap #1 closed 2026-11-17); charts/SmartArt/OLE are kept on save (charts/SmartArt from Word read-only); pagination differs (Aptos metrics, legacy compat mostly untested); legacy RC4/XOR encryption is refused (#55). Simple documents come through well; double-click open on macOS is fixed on main (#223, #279) |
 | Product | **×0.753** | **×0.787** | |
 
 ### Full target (ready for real work): ~60%
 
 The additive weighted sum over the [dimension table](#by-dimension): **0.30·68 + 0.20·60 + 0.15·55 +
-0.10·65 + 0.10·50 + 0.05·75 + 0.04·25 + 0.03·95 + 0.01·40 + 0.02·15 ≈ 60%** (range 55–63%). No
+0.10·65 + 0.10·50 + 0.05·75 + 0.04·28 + 0.03·95 + 0.01·40 + 0.02·15 ≈ 60%** (range 55–63%). No
 multiplicative discounts: stability, file formats, layout and UI are weighted dimensions here.
 
 ### Mainstream practitioner: ~55%
@@ -170,6 +173,9 @@ Base ≈ **80%**; **80% × 0.787 ≈ 63%**.
 
 ### User evidence (GitHub, 2026-10-10; no issue was filed by a storytold org member)
 
+**Tracker at 2026-12-22:** 0 open issues, 1 open PR (#3, Quill 1.2); the evidence below is from the
+2026-10-10 re-measure, retained as the baseline for the readiness discounts.
+
 - **120 issues** filed by 80+ outside users in 5 days; about 60 closed, most fixed within a day.
 - **Praise:** 4 issues or comments ("Awesome job guys!" #28, "amazing how much it advanced" #146,
   "appreciate the repo" #57, thanks in #73/#51). **"Switched from Word" reports: 0.**
@@ -179,7 +185,7 @@ Base ≈ **80%**; **80% × 0.787 ≈ 63%**.
   be fixed on main), **~11 right-to-left and language** reports (#19, #48, #63, #66, #199, #211,
   #215, #25, #40, #56, #100), **~24 feature requests or minor bugs** (catalog parity, macros,
   passwords, cloud, theming).
-- Reading: people are trying WordCraft as a Word replacement and report core-path problems more
+- Reading: people are trying Quill as a Word replacement and report core-path problems more
   than niche ones; the install and stability discount is earned.
 
 ## By dimension
@@ -190,26 +196,28 @@ Word. Their weighted sum is the **full ready for real work** number.
 | Dimension | Weight | Parity | Hours to full | Doc | Evidence |
 |---|---|---|---|---|---|
 | Features (depth, table above) | 30% | 68% | 210–335 | this file | Weighted table above. Hours: the area table sums to 290–460 h; the Page layout, Footnotes, RTL and East Asian rows (~50–85 h) are counted under Layout and the Proofing row (25–45 h) under Localization, so they aren't counted twice |
-| File formats (DOCX fidelity first) | 20% | 60% | 185–300 | [file-format-parity.md](file-format-parity.md) | DOCX opens in Word and round-trips our own tests, but no real-world corpus test yet; charts, SmartArt, OLE and encrypted files are lost or refused (content controls kept since #381) |
-| Layout and pagination fidelity | 15% | 55% | 90–145 | [layout-parity.md](layout-parity.md) | Aptos has no metric-matched substitute so lines break differently from Word; compatibility modes are read (`w:compat` 12/15) but the ~60 legacy options are untested; no column balancing, footnote continuation or document grid |
-| UI/UX fidelity | 10% | 65% | 65–100 | [ui-parity.md](ui-parity.md) | Ribbon, keytips, mini-toolbar, Backstage, 125 shortcuts; 16 modal dialogs against Word's ~100; no ribbon/keyboard customization |
-| Stability | 10% | 50% | 25–45 | [gaps.md](gaps.md) | Never-crash standard and hostile-param fuzzing in place, but open reports of a startup crash on Intel UHD (#170), freezes (#77, #59, #31) and Windows write failure without admin (#218); no soak test; 5 days of field history |
-| Performance | 5% | 75% | 10–20 | [layout-parity.md](layout-parity.md) | 61 ms cold layout and 1.4 ms relayout on a 188-page document (measured 2026-10-06, not re-run); font picker freezes fixed in #233; no large real-world documents measured |
-| Localization | 4% | 27% | 75–120 + native review | [localization-parity.md](localization-parity.md) | 13 UI languages (Word 30); 4 of the 12 key languages partly done; English and Polish proofing |
+| File formats (DOCX fidelity first) | 20% | 60% | 185–300 | [file-format-parity.md](file-format-parity.md) | DOCX opens in Word and the 71-file real-world corpus round-trips with zero losses (#1 closed 2026-11-17); content controls, formatting and move revisions round-trip; charts/SmartArt/OLE from Word are kept on save (charts/SmartArt read-only); agile-encrypted `.docx` open and save (#281), legacy RC4/XOR refused (#55); `.doc` writing saves text and paragraph breaks (t081/t127) |
+| Layout and pagination fidelity | 15% | 55% | 90–145 | [layout-parity.md](layout-parity.md) | Aptos has no metric-matched substitute; compatibility modes are read (`w:compat` 12/15) but the ~60 legacy options are mostly untested; no page-by-page Word harness. Columns balance before continuous section breaks (#350), long footnotes continue (#352), and document grid/vertical text landed (#391, #491) |
+| UI/UX fidelity | 10% | 65% | 65–100 | [ui-parity.md](ui-parity.md) | Ribbon, keytips, mini-toolbar, Backstage, 56 modal dialogs against Word's ~100, 158 commands bound to 193 key combinations; ribbon, Quick Access Toolbar and keyboard customization landed (#376, #379, #368) |
+| Stability | 10% | 50% | 25–45 | [gaps.md](gaps.md) | Never-crash standard, hostile-param fuzzing and panic guard in place; 0 open issues and 1 open PR on 2026-12-22 (October crash/hang/Windows write reports closed); fixes need real-hardware verification and no soak test exists; field history since 2026-10-05 |
+| Performance | 5% | 75% | 10–20 | [layout-parity.md](layout-parity.md) | 61 ms cold layout and 1.4 ms relayout on a 188-page document (measured 2026-10-06); 1,096-page one-table document opens/lays out in 0.99–1.78 s with ~2.4 ms idle / ~4.5 ms scroll frames; 501-page/2,000-picture document opens/lays out in ~0.85 s |
+| Localization | 4% | 28% | 70–115 + native review | [localization-parity.md](localization-parity.md) | 19 UI languages in the picker (English + 18 catalogs; Word 30); proofing English, Polish, Portuguese (pt-BR) and Thai (spelling only); 5 of the 12 key languages missing (ar, hi, id, ko, vi) plus pt-PT; no native-speaker review or mirrored RTL interface |
 | Platforms | 3% | 95% | 5–10 | [ROADMAP.md](../ROADMAP.md) | macOS (universal, signed), Windows x64/x86/arm64, Linux (AppImage/deb/rpm/Flatpak), FreeBSD, web. Beyond Word on Linux, BSD and the web; Word's iPad/iPhone/Android apps are out of scope |
-| Hardware | 1% | 45% | 20–40 | [hardware-parity.md](hardware-parity.md) | Dictation command/session contract and transcript insertion are present; native microphone capture and speech-recognition backends remain. GPU drawing and HiDPI are fine. Ink hours are in the Features row (Draw tab) |
-| Ecosystem and plugins | 2% | 15% | 40–80 | [gaps.md](gaps.md) | Zotero built in, macros record/play commands, `.docm` macros preserved (#172). No VBA execution, no Office add-ins, no EndNote/Mendeley plugins, no cloud storage or co-authoring |
+| Hardware | 1% | 40% | 20–40 | [hardware-parity.md](hardware-parity.md) | Dictation command/session contract and transcript insertion are present; native microphone capture and speech-recognition backends remain. GPU drawing and HiDPI are fine; direct printing through craft-print landed, driver tray/options and pages per sheet remain (#6). Ink hours are in the Features row (Draw tab) |
+| Ecosystem and plugins | 2% | 15% | 40–80 | [gaps.md](gaps.md) | Zotero built in, macros record/play commands, `.docm` macros preserved (#172), Nextcloud server storage and Obsidian vault (1.1.0). No VBA execution, Office add-ins, EndNote/Mendeley plugins, co-authoring, or OneDrive/Google Drive/Dropbox |
 | AI features | 15% | 40% | 15–30 | [gaps.md](gaps.md) | Beyond Word for external agents (MCP, CLI). A local `tools.assistant` command provides bounded draft, rewrite and summarize actions without network access; provider-backed Copilot-style chat, generation and model configuration remain open. Weight 0: Copilot is a paid add-on and not what decides a switch |
 
-**Ready for real work ≈ 0.30·68 + 0.20·60 + 0.15·55 + 0.10·65 + 0.10·50 + 0.05·75 + 0.04·25 +
+**Ready for real work ≈ 0.30·68 + 0.20·60 + 0.15·55 + 0.10·65 + 0.10·50 + 0.05·75 + 0.04·28 +
 0.03·95 + 0.01·40 + 0.02·15 ≈ 60%.**
 
 ## Methodology
 
-- **Measured** numbers come from the source on origin/main: the catalog/registry diff (the same
-  computation as `cargo xtask parity`), `#[test]` counts, i18n catalog rows, reader/writer element
+- **Measured** numbers come from the source on origin/main: the catalog/registry diff (`cargo
+  xtask parity`), `#[test]` counts (`cargo xtask stats`), i18n catalog rows, reader/writer element
   coverage (`grep` over `crates/docx`, `crates/docbin`, `crates/formats`) and the Word bundle
-  listing. Nothing was built or run this pass (disk budget).
+  listing. The 2026-10-10 pass was source-only (disk budget); counts and evidence were refreshed on
+  2026-12-22, and `cargo xtask parity` / `cargo xtask stats` were run for the measured headline
+  numbers.
 - **Estimated** numbers are judgements from that evidence plus Word's documented feature set. The
   previous estimate (~62% "real feature parity", 2026-10-06) measured feature depth only. This pass
   splits it into feature depth (67%, up: equations, .doc import, RTL, text boxes, Zotero landed) and
@@ -219,14 +227,15 @@ Word. Their weighted sum is the **full ready for real work** number.
 - **Why the hours went up** from "120–150 h to 100%" (2026-10-06): that figure left out
   localization, multilingual proofing, ecosystem, hardware, PDF Reflow and `.doc` writing, and
   priced DOCX corpus fidelity at 10 h. The new evidence is the Word bundle inventory (30 UI
-  languages, 120 proofing tools, 12 bibliography styles), the 62 open issues (crashes, freezes,
-  RTL reports) and the size of comparable work actually done (below).
+  languages, 120 proofing tools, 12 bibliography styles), the 62 open issues at the 2026-10-10
+  baseline (crashes, freezes, RTL reports; 0 open on 2026-12-22) and the size of comparable work
+  actually done (below).
 
 ### Calibration of hours (from this repo's history)
 
-The repo is five days old (first commit 2026-10-05 20:23, `40c5d51` 2026-10-10): 124
-commits, 95 merged PRs, ~85,600 lines of Rust. PRs are written by agents, so their size and
-open-to-merge time bound the agent time:
+At the 2026-10-10 measurement the repo was five days old (first commit 2026-10-05 20:23): 124
+commits, 95 merged PRs, ~85,600 lines of Rust. These PR timings remain the calibration baseline:
+PRs are written by agents, so their size and open-to-merge time bound the agent time:
 
 | PR | Work | Lines added | PR open → merged |
 |---|---|---|---|
@@ -244,13 +253,14 @@ Most of the remaining gap is the second kind, which is why the hours are high re
 code already written. About 70–80% of the hours parallelize across agents by area (formats, layout,
 objects, localization, proofing are independent crates). Human time is needed for: native-speaker
 review of translations, owner decisions (cloud/co-authoring scope, AI provider, VBA scope), a
-licensed or commissioned metric-compatible Aptos substitute, and a real-world DOCX corpus that
-can be used without committing Word output.
+licensed or commissioned metric-compatible Aptos substitute. The real-world DOCX corpus is now
+fetched separately and tested, so it is no longer an owner decision.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Quill naming and current state: measured counts refreshed (496/506, 688 commands, 2,225 tests, 210,641 lines, 56 dialogs, 193 key combinations, 19 UI / 4 proofing languages, 0 issues / 1 PR, v1.2.0); open-PR, corpus, printing, language and stability evidence corrected; duplicate Mailings/Pictures rows and duplicate Accessibility sentence removed; Localization 28% / 70–115 h and Hardware 40% aligned; readiness estimates otherwise retained from 2026-10-10 |
 | 2026-11-23 | trivial | Chart Design can toggle value-axis major gridlines for editable charts; chart types, Word-origin chart editing and series formatting remain open |
 | 2026-11-23 | trivial | Objects: group/ungroup implementation and DOCX round-trip are reflected in the object parity assessment; remaining gaps are in `gaps.md` #10 |
 | 2026-10-11 | trivial | Tables: Ctrl, Alt, left-edge and selected-cells border drags (#711); Tables row updated, no percentage change |

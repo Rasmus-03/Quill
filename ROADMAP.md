@@ -1,57 +1,69 @@
-# WordCraft roadmap
+# Quill roadmap
 
-**Stage: alpha** · next: beta, ~15 points (60% → 75% ready for real work) and ~150–230 h away
+**Stage: alpha** · next: beta, ~15 points (60% → 75% ready for real work) and ~75–125 h away plus owner decisions
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-21 · **Change:** minor (progress log: release 1.1.0 — Nextcloud, deeper Obsidian vaults, Focus mode and the cleanup ritual; previously trivial: symbol fonts, #776; previously trivial: the save prompt answers from the keyboard, #861; previously trivial: table column and row markers on the rulers, #700; previously trivial: table borders and the resize handle drag on the page, #217; previously trivial: formatting revisions landed, #41; previously trivial: Draw tab ink, #307, and Draw Table and Eraser, #303, landed: catalog 402/434; previously minor: readiness table with hours per audience; full number back to the additive weighted sum, 60%; mainstream and essentials numbers added; alpha gate checked; previously major: full re-measure against Word for Mac 16.113.4; restructured to the craftrules progress-docs standard) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (current state refreshed for Quill: 71-file DOCX corpus closed, content controls and move tracking landed, direct printing landed, 19 UI languages and 4 proofing languages, current catalog and code counts, v1.2.0 published, open PR #3; readiness estimates retained from 2026-10-10; previously minor: progress log release 1.1.0; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
-> **Printing update:** 2026-10-12 · direct desktop printing through craft-print; details below.
+> **Printing update:** 2026-10-12 · direct desktop printing through craft-print; remaining print dialog depth is gap #6.
 
-WordCraft aims for complete parity with Microsoft Word, then goes further on speed, openness and
+Quill aims for complete parity with Microsoft Word, then goes further on speed, openness and
 agent control. This page is the summary; the assessment is
 [`docs/target-app-parity.md`](docs/target-app-parity.md), the work list is
 [`docs/gaps.md`](docs/gaps.md), and milestones and the current focus are in
 [`docs/roadmap.md`](docs/roadmap.md).
 
-## Headline numbers (2026-10-10)
+## Headline numbers (measured 2026-12-22; readiness estimates 2026-10-10)
 
 | Number | Value | Kind |
 |---|---|---|
-| Ribbon/menu catalog coverage | **487 / 502 (97.0%)** | measured (`cargo xtask parity` → [`docs/parity-checklist.md`](docs/parity-checklist.md)) |
-| **Feature breadth** (weighted, incl. dialog options, styles, languages beyond the ribbon) | **~80%** | estimated |
+| Ribbon/menu catalog coverage | **496 / 506 (98.0%)** | measured (`cargo xtask parity` → [`docs/parity-checklist.md`](docs/parity-checklist.md)) |
+| **Feature breadth** (weighted, incl. dialog options, styles, languages beyond the ribbon) | **~80%** | estimated (retained from 2026-10-10) |
 | **Ready for real work** (full target) | **~60%** (55–63%) | estimated, additive weighted sum over the dimensions |
 | **Mainstream practitioner** | **~55%** | estimated: weekly-work depth × discounts for interaction (×0.93), stability (×0.90), file exchange (×0.90) |
 | **Essentials user** | **~63%** | estimated: core-feature depth × discounts for launch (×0.90), discoverability (×0.95), opening received files (×0.92) |
-| Remaining to **beta** | **~150–230 h** of Opus 5.5 agent wall-clock (gaps #1–#7) | estimated |
+| Remaining to **beta** | **~75–125 h** of Opus 5.5 agent wall-clock (open gaps #2–#7; gap #1 closed 2026-11-17) plus owner decisions | estimated |
 | Remaining to **full parity** with Word desktop | **~750–1,250 h** (70–80% parallelizable) | estimated |
-| Commands / tests / code | 669 commands · 2,133 tests + 4 property blocks · ~205,300 lines of Rust | measured (source, `cargo xtask stats`) |
-| Releases | v0.4.0 (2026-10-10): signed macOS universal DMG, Windows MSI x64/x86/arm64, Linux AppImage/deb/rpm/Flatpak x86_64 + aarch64, FreeBSD, web | measured |
+| Commands / tests / code | **688 engine commands** · **2,225 `#[test]` functions + 4 property blocks** · **210,641 lines of Rust** in 22 workspace packages | measured (source, 2026-12-22; `cargo xtask stats`, `CommandSpec::new` count) |
+| Releases | **v1.2.0** (2026-11-04): latest published GitHub release (macOS universal DMG and CLI zip); current `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is the Quill 1.2 release line | measured (GitHub, `Cargo.toml`, 2026-12-22) |
+| Open issues / PRs | **0 open issues · 1 open PR** (#3, Quill 1.2) | measured (GitHub, 2026-12-22) |
 
 Hours are calibrated from this repo's PRs (equations #191: ~9.7k lines in ~5 h; `.doc` reader
 #145: ~4.5k lines in ~10 h; layout fidelity PRs run 5–10× slower per line). The earlier "≈120–150 h
 to 100%" (2026-10-06) left out localization, multilingual proofing, ecosystem, hardware, PDF Reflow
 and `.doc` writing, and priced the DOCX corpus at 10 h; see
 [methodology](docs/target-app-parity.md#methodology). The three readiness numbers, their weights,
-discounts and the user evidence (120 issues from outside users, 4 praise, 0 "switched from Word",
-~21 open core-path bugs) are in
+discounts and the user evidence from the 2026-10-10 re-measure (120 issues from outside users, 4
+praise, 0 "switched from Word", ~21 open core-path bugs at that time; the tracker had 0 open issues
+and 1 open PR on 2026-12-22) are in
 [readiness numbers](docs/target-app-parity.md#readiness-numbers-full-mainstream-practitioner-essentials-user).
 
 | Audience | Ready | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
 | Full target (ready for real work) | **~60%** | **~650–1,100 h** (70–80% parallelizes) | Breadth: charts/SmartArt/Draw, localization and proofing languages, East Asian and RTL typography, `.doc` writing, PDF Reflow, ecosystem; plus everything below |
-| Mainstream practitioner | **~55%** | **~300–500 h** (~65% parallelizes) | DOCX real-world fidelity and preserving charts/SmartArt, pagination fidelity, formatting revisions, dialog depth, objects, stability |
-| Essentials user | **~63%** | **~90–140 h** (~50% parallelizes) | Install/launch stability, opening files people send (corpus subset, chart fallbacks), native printing, picture handling, English spelling depth |
+| Mainstream practitioner | **~55%** | **~300–500 h** (~65% parallelizes) | Pagination fidelity, chart/SmartArt depth, dialog depth, object gaps, stability; the DOCX corpus round-trips |
+| Essentials user | **~63%** | **~90–140 h** (~50% parallelizes) | Install/launch stability, opening files people send (chart fallbacks, legacy encryption), picture handling, English spelling depth |
 
 **Why alpha:** the core workflows (write, format, styles, lists, tables, references, review, mail
 merge, open and save .docx) work end to end and ship as signed builds on every desktop platform
-and the web. **Why not beta:** DOCX has never been tested on real-world files; charts, SmartArt and
-OLE objects are dropped silently; pagination differs from Word (no Aptos-metric font, no column
-balancing or footnote continuation); content controls are lost; there is open field evidence of
-a startup crash and several hangs; no native printing. Gaps #1–#7 in [`docs/gaps.md`](docs/gaps.md)
-are the beta list. All six core workflows pass the
+and the web. **Why not beta:** the real-world DOCX corpus (71 Apache POI files) now round-trips
+with zero losses, and content controls, formatting/move revisions and direct desktop printing
+have landed. Remaining beta gaps are #2–#7: remaining native ink forms are not read; charts and
+SmartArt from Word are kept on save but stay read-only; pagination still differs from Word (no
+Aptos-metric substitute, legacy compatibility options mostly untested, no page-by-page Word
+harness); drag-and-drop moves and some tracked style/table/section changes remain; print dialog
+depth (driver tray/options, pages per sheet) and dialog depth (56 modal dialogs vs Word's ~100)
+are incomplete; the October crash, hang and Windows write-failure reports are closed on GitHub
+(0 open issues, 1 open PR on 2026-12-22) but need verification on real hardware and an
+autosave/recovery soak test. Open gaps #2–#7 in [`docs/gaps.md`](docs/gaps.md) are the beta list.
+All six core workflows pass the
 [alpha gate](docs/roadmap.md#alpha-gate-core-workflows) end to end on macOS, with save and reopen;
-the two partial ones (real-world .docx, printing) complete, roughly.
+real-world .docx and desktop printing have both landed since the gate was first checked.
 
 ## By dimension
+
+Parity and hours below are estimates retained from the 2026-10-10 re-measure (localization uses
+the 28% figure from `localization-parity.md`, 2026-11-25); the parity documents carry the current
+evidence.
 
 | Dimension | Parity | Hours to full | Doc |
 |---|---|---|---|
@@ -60,7 +72,7 @@ the two partial ones (real-world .docx, printing) complete, roughly.
 | File formats | 60% | 185–300 | [file-format-parity.md](docs/file-format-parity.md) |
 | Layout and pagination fidelity | 55% | 90–145 | [layout-parity.md](docs/layout-parity.md) |
 | Hardware | 40% | 20–40 | [hardware-parity.md](docs/hardware-parity.md) |
-| Localization | 27% | 75–120 + native review | [localization-parity.md](docs/localization-parity.md) |
+| Localization | 28% | 70–115 + native review | [localization-parity.md](docs/localization-parity.md) |
 | Performance | 75% | 10–20 | [layout-parity.md](docs/layout-parity.md#performance) |
 | Stability | 50% | 25–45 | [gaps.md](docs/gaps.md) (#3) |
 | Platforms | 95% (beyond Word on Linux, BSD, web) | 5–10 | this page |
@@ -93,7 +105,7 @@ the two partial ones (real-world .docx, printing) complete, roughly.
 | Charts, SmartArt, Draw/ink, 3D models, icons | 3% | 70–110 |
 | Agent control (CLI, MCP, control channel, macros) | beyond Word | — |
 
-Weights and evidence per area: [docs/target-app-parity.md](docs/target-app-parity.md#feature-areas).
+Parity and hours are the 2026-10-10 estimates; weights and current evidence per area: [docs/target-app-parity.md](docs/target-app-parity.md#feature-areas).
 
 ## Languages
 
@@ -112,39 +124,34 @@ Weights and evidence per area: [docs/target-app-parity.md](docs/target-app-parit
 | Korean | ko | none | 0% |
 | Vietnamese | vi | none | 0% |
 
-Also shipped: Traditional Chinese (`zh-hant`), Ukrainian (`uk`), Serbian (`sr`, `sr-latn`, #250), Russian (`ru`) and Polish (`pl`), all partial (~95%). Bulgarian (`bg`) covers everything the interface audit finds (2,419 entries). Estonian (`et`), Italian (`it`, #594) and Czech (`cs`) now have complete interface catalogs, and Turkish (`tr`) a complete 2,325-entry one (every key of the Russian catalog), all with
-system-locale selection and a saved language choice (Italian also has 51 strings none of the others had yet); Estonian, Turkish, Italian and Czech proofing are not included. Hungarian (`hu`) has a
-complete 2,419-entry catalog, also without proofing.
-Proofing: English, Polish and Portuguese (spelling, grammar, hyphenation), chosen per run from its language. Word ships
-30 interface languages and proofing for ~50. Detail: [docs/localization-parity.md](docs/localization-parity.md).
+In total 19 interface languages are in the picker (English plus 18 catalogs); also shipped: Traditional Chinese (`zh-hant`), Ukrainian (`uk`), Serbian (`sr`, `sr-latn`, #250), Russian (`ru`), Polish (`pl`), Bulgarian (`bg`), Estonian (`et`), Italian (`it`, #594), Czech (`cs`), Turkish (`tr`) and Hungarian (`hu`). All have system-locale selection and a saved language choice; no translated catalog has had native-speaker review, and the interface is not mirrored for RTL.
+Proofing: English, Polish and Portuguese (spelling, grammar, hyphenation), and Thai spelling only (CC0 word list and Thai-aware segmentation; no grammar or hyphenation), chosen per run from its language. Word ships 30 interface languages and proofing for ~50. Detail: [docs/localization-parity.md](docs/localization-parity.md).
 
 ## Upcoming
 
 Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadmap.md)):
 
-1. Review and merge the ~45 open PRs that already close gaps (owner).
-2. DOCX real-world corpus: open, render, round-trip, compare with Word (30–50 h).
-3. Preserve charts, SmartArt, OLE and ink through a round trip with fallback pictures (10–15 h).
-4. Stability sweep of the open crash, hang and write-failure issues; autosave soak test (20–30 h).
-5. Pagination fidelity: column balancing, footnote continuation, compat options, comparison
-   harness; an Aptos-metric font decision (30–50 h + owner).
-6. Formatting revisions and content controls (12–18 h); native printing (6–10 h); dialog depth
-   (20–30 h).
+1. Review and land open PR #3 (Quill 1.2); owner decisions remain (Aptos-metric font, Danish dictionary and native review, crate names, signing secrets, release branch). The tracker has 0 open issues and 1 open PR on 2026-12-22; the ~45-PR queue from the 2026-10-10 review is gone.
+2. Preserve remaining native ink forms and close object gaps (gap #2, 4–8 h; gap #10, 20–30 h); chart/SmartArt editing from Word remains open (#13, 35–55 h, after beta).
+3. Stability sweep (gap #3, 20–30 h): verify the October crash, hang and Windows write-failure reports remain fixed on real hardware (tracker clean on 2026-12-22), and add the missing autosave/recovery soak test.
+4. Pagination fidelity (gap #4, 30–50 h + owner font decision): column balancing before continuous sections (#350) and long footnote continuation (#352) have landed; remaining: Aptos-metric font, legacy compatibility options, page-by-page Word comparison harness.
+5. Remaining beta gaps: tracking edge cases (#5, 5–8 h: drag-and-drop moves, move options, tracked style/table/section changes; move tracking, formatting revisions and content controls have landed), print dialog depth (#6, 5–8 h: driver tray/options and pages per sheet; direct desktop printing through craft-print has landed), dialog depth (#7, 11–19 h: 56 modal dialogs vs Word's ~100).
 
 ## Progress log
 
 | Date | What landed |
 |---|---|
+| 2026-12-22 | Word's default selection keys (t131): Shift+arrows/Home/End/PageUp/PageDown and Mod+Shift word, paragraph and document selection extend the caret selection; 158 commands bound to 193 key combinations (Linux and Windows measured), with gaps row 24 and ui-parity updated |
 | 2026-12-08 | `.doc` writing (t081): a minimal Word 97-2003 writer saves the body's text and paragraph breaks as a valid compound file; the reader reopens it. Direct formatting, styles, tables, pictures and the other stories remain read-only, and Word 6/95 files are still refused |
 | 2026-11-23 | Draw › Ink to Shape now recognizes a one-stroke arrow drawn as a shaft to its tip and two wings; Ink to Math, pressure and rendering/editing Word InkML remain open |
-| 2026-11-23 | Chart Design can show or hide value-axis major gridlines on editable WordCraft charts (`chart.gridlines`); chart type, embedded workbook, other axis and series formatting remain open |
+| 2026-11-23 | Chart Design can show or hide value-axis major gridlines on editable Quill charts (`chart.gridlines`); chart type, embedded workbook, other axis and series formatting remain open |
 | 2026-10-21 | Nextcloud (1.1.0): a new `wordcraft-cloud` crate speaks WebDAV and the OCS API to a Nextcloud server — list, download, upload, new folder, delete, public share link, the server's own search and file versions, with the server's tag for the version that was read, so a file that changed there is not overwritten. The Navigation pane's Nextcloud tab connects (address, account, app password), browses the folders, opens and saves documents on the server and searches it; everything runs on a worker thread, so the editor never waits. The app password is kept in a file only the user can read, and the next launch reconnects on its own. A `.md` file on the server is an Obsidian note: frontmatter, wikilinks and embeds survive, and its images are written beside it |
 | 2026-10-21 | Obsidian, deeper (1.1.0): the vault pane has three views — the notes, the notes that link to the open one, and the tags the notes carry (frontmatter `tags:` lists and `#tags` in the text). Insert › Link writes a link to a note at the caret. The index is built once and kept until the vault is read again |
 | 2026-10-21 | Focus mode (View › Immersive › Focus) now does what it says: the ribbon, the panes and the status bar step aside, the page fills the window, and Escape brings the interface back |
 | 2026-10-21 | The ritual: `cargo xtask test` runs the tests and then removes what the run left behind — build directories older than a week, the incremental caches, the scratch folders a crashed test left and the half-written files a killed save left. `cargo xtask ci` ends with it, `cargo xtask clean --all` sweeps everything |
 | 2026-10-20 | Obsidian vault workspace: open a vault folder in the Navigation pane, search note titles and text, open and save notes, and Export the document into the vault with its pictures in an attachments folder. Frontmatter, `[[wikilinks]]`, `![[embeds]]` and unsupported syntax round-trip; unknown blocks stay as raw source, and an unchanged note saves byte-for-byte |
 | 2026-10-20 | Paste Options button: after Ctrl+V, ribbon/context-menu Paste or a paste in another form, a small button beside the caret offers Keep Source Formatting, Merge Formatting, Keep Text Only and Paste Special…. Choosing a form undoes that paste and repeats it at the destination, so destination formatting and a single undo step are kept; cancelling Paste Special puts the original paste back. Not shown for pictures or equations |
-| 2026-10-12 | RTF import now uses the RTF spec's defaults where a file names none (#902): no space before or after paragraphs, single line spacing, and the `\deff` default font, instead of WordCraft's Normal style; RTF files that relied on the old defaults open tighter, like in Word |
+| 2026-10-12 | RTF import now uses the RTF spec's defaults where a file names none (#902): no space before or after paragraphs, single line spacing, and the `\deff` default font, instead of Quill's Normal style; RTF files that relied on the old defaults open tighter, like in Word |
 | 2026-10-11 | Right-clicking a table cell offers the table's commands, and as in Word they follow the selection: with the caret in a cell Insert, Delete Cells, Split Cells, Text Direction and Table Properties…; with several cells Merge Cells instead of Split; with whole columns or rows Delete Columns or Rows, Merge Cells and Distribute Rows and Columns; with the whole table Delete Table, Distribute, AutoFit and Insert Caption…. A right-click beside selected cells moves the caret there instead of keeping them |
 | 2026-10-11 | Drags, Shift+arrows and Shift+click over table cells select whole cells, as in Word: from one cell into another the rectangle between them (bold, alignment and Delete leave the other cells alone), into or out of a table whole rows; extending again goes on from where the selection started |
 | 2026-10-11 | More of the table mouse: arrows above a column, left of a row and along a cell's left edge select it (a drag selects more; a selected column is edited cell by cell, numbering it makes one list), "+" buttons beside the borders insert a row or column, the move handle past the top-left corner selects the table or drags it to float where it's dropped, and a double-click on a column border fits the column; Select Column in the ribbon; `table.selectAt`, `table.insertAt`, `table.moveDrag`, `table.fitColumn` and `table.selectColumn` for agents |
@@ -155,7 +162,7 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 | 2026-10-12 | New documents follow the system region (#838): A4 and centimetres outside the US (Letter in the CLDR Letter territories, inches in the US), lengths written with the region's decimal separator (`2,54 cm`) and typed with either; an explicit Measurement units choice wins; `file.options {"region"}` for agents |
 | 2026-10-12 | Paste from other programs keeps their formatting (#687): Ctrl+V and Home › Paste read the system clipboard's HTML (and RTF on Windows and Wayland); Merge Formatting takes the destination's font and paragraph and keeps bold, italic, underline and strikethrough; Paste Special lists what the system clipboard holds (HTML, RTF, picture, text). Linux: pictures copied in a browser or Spectacle paste on KDE and other Wayland desktops (data-control clipboard), and a paste that finds nothing usable names what the clipboard holds instead of "empty" (#833) |
 | 2026-10-12 | Undo history list (#701): a ▾ beside the Quick Access Toolbar's Undo lists recent steps newest first; hovering highlights what a click undoes ("Undo 3 Actions"), and a click undoes them in one go. `edit.undoTo {count}` and `edit.undoHistory` (newest first, up to 100) for CLI and MCP |
-| 2026-10-12 | Start screen (#766): launched with nothing to open, WordCraft starts on File › Home (Blank document, templates, Recent) like Word, desktop and web; Esc leaves a blank document; File › Options › General › Start-up turns it off |
+| 2026-10-12 | Start screen (#766): launched with nothing to open, Quill starts on File › Home (Blank document, templates, Recent) like Word, desktop and web; Esc leaves a blank document; File › Options › General › Start-up turns it off |
 | 2026-10-12 | Word 365 cover pages (#743): a freeform inside a group keeps its shape (it was drawn as a rectangle); text boxes keep their own internal margins and Resize shape to fit text, so a tight title box no longer loses its second line; both survive saving. The missing fills in the report were theme-coloured shapes, fixed by #611 |
 | 2026-10-12 | Alt+Q moves to "Tell me" command search, as in Word for Windows (#819); not on macOS, where Option+Q types a character |
 | 2026-10-12 | PDF export of long documents with many internal links (a linked table of contents) is linear: NIH's 67-page protocol template 10.6 s → 0.9 s |
@@ -185,7 +192,6 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 | 2026-10-12 | Symbol fonts (#776): text in Wingdings, Wingdings 2, Wingdings 3, Webdings and Symbol (proprietary, never bundled) shows its intended symbols — full code tables from Unicode's published correspondence, both storage forms (`w:sym` private-use codes and plain codes); PDF text, copy and TXT export use the Unicode characters; the saved text is unchanged |
 | 2026-10-11 | Hide White Space (#645): `view.hideWhiteSpace` (View › Show checkbox, or double-click the gap between pages) collapses margins, headers and footers between pages to a thin line in Print Layout; screen only, page count unchanged |
 | 2026-10-11 | Fonts: Palatino Linotype and Book Antiqua fall back to Palatino (macOS) or TeX Gyre Pagella / P052 / URW Palladio (Linux) before generic serif (#670) |
-|---|---|
 | 2026-10-12 | Track Changes: Accept All after a tracked deletion from the end of one paragraph into a later one no longer joins the paragraph that follows the range, and Reject All after typing into an empty paragraph keeps that paragraph (#864) |
 | 2026-10-11 | Table border drags like Word's (#711): Ctrl shares a column border's change among the columns right of it (the table keeps its width), the table's left edge moves a left-aligned table's indent (a centred or right-aligned table keeps its alignment, as in Word), a border of cells selected across moves only in their rows, and Alt shows the column widths on the ruler |
 | 2026-10-11 | Tables on the rulers (#700): with the caret in a table the horizontal ruler marks its row's column borders and the vertical ruler its rows' bottoms; dragging a marker resizes the column (the columns right of it move along; with Shift the neighbour makes up the difference) or the row, one undo step, Escape cancels; in a cell the indents and tabs are measured from the cell |
@@ -209,7 +215,7 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 | 2026-10-11 | `.doc` import keeps pictures and drawings (#551): inline and floating pictures (PNG, JPEG, DIB, EMF, WMF), shapes, lines, groups and text boxes with position and wrap, from [MS-ODRAW] |
 | 2026-10-11 | Tables resize with the mouse (#217): drag a column border (the neighbour makes up the difference; Shift moves one column), a row's bottom border, or the handle past the bottom-right corner to scale the table; a dashed guide while dragging, one undo step per drag; `table.resizeDrag` for agents |
 | 2026-10-11 | Animation effects setting: File › Options › Accessibility › Animation effects (Use system setting, On, Off). With the system's animations off (Windows' Animation effects, macOS' Reduce motion, the Linux/BSD desktop's setting, a browser's reduced motion) the page no longer smooth-scrolls: wheel notches and Ctrl+wheel zoom land at once, in the document and in every list and pane, and menus and buttons don't fade; `ui.animations` for agents |
-| 2026-10-11 | Linux/BSD: Open, Save As, Export and Insert Picture work without a file chooser portal or zenity (labwc, sway…): WordCraft shows its own file browser and says how to get the system dialog; File › Open › Browse in WordCraft… is always there (#576) |
+| 2026-10-11 | Linux/BSD: Open, Save As, Export and Insert Picture work without a file chooser portal or zenity (labwc, sway…): Quill shows its own file browser and says how to get the system dialog; File › Open › Browse in Quill… is always there (#576) |
 | 2026-10-11 | Every measurement follows File › Options › Advanced › Measurement units (#755): the Line Numbers "From text" distance and the Hyphenation zone, still fixed in inches after #485, now convert like every other dialog |
 | 2026-10-11 | Review › Track Changes Options › Show revisions in balloons: tracked deletions in the body leave the text for "Deleted: …" balloons in the margin, joined to where they were (the option was saved but drew nothing new before) |
 | 2026-10-11 | Security review fixes: `ui.render`/`ui.screenshot` without a `path` (and the MCP bridge's `render_page`/`screenshot`) return the PNG in the reply instead of writing a fixed name into the shared temporary folder; exported HTML/Markdown write `href` only for web, mail, bookmark and relative links, never `javascript:` and other schemes (one allow-list in `wordcraft_doc::link`) |
@@ -287,6 +293,7 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Refreshed for Quill: title and prose renamed; current state (71-file DOCX corpus, content controls, move tracking and direct printing landed; 19 UI / 4 proofing languages; 496/506 catalog; 688 engine commands; 2,225 tests; v1.2.0 published; 0 open issues / 1 open PR); beta list narrowed to gaps #2–#7 (~75–125 h + owner decisions); readiness estimates retained from 2026-10-10; progress-log separator fixed |
 | 2026-10-20 | minor | Progress log: Obsidian vault workspace (Navigation pane, search, note open/save/export, lossless Markdown round-trip) |
 | 2026-10-20 | trivial | Progress log: the Paste Options button after a paste |
 | 2026-10-12 | trivial | Progress log: Accept All and Reject All keep the right paragraph marks (#864) |
