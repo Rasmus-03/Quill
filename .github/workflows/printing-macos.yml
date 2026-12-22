@@ -1,28 +1,12 @@
-# Exercise the native print host and all UI tests on macOS. This stays separate
-# from printing.yml because GitHub's hosted macOS runners can be short on
-# capacity: a job cancelled before it acquires a runner still fails its run,
-# even with continue-on-error. This workflow can fail without failing the
-# Linux and Windows Printing run.
+# Exercise the native print host and all UI tests on macOS. This runs nightly
+# and on manual dispatch only: GitHub's hosted macOS runners can be short on
+# capacity, so running it on every push would add cancelled red runs. Pushes
+# and PRs keep the Linux and Windows checks in printing.yml.
 name: Printing macOS
 
 on:
-  pull_request:
-    paths:
-      - 'Cargo*'
-      - 'apps/wordcraft/**'
-      - 'apps/wordcraft-web/**'
-      - 'crates/ui-egui/**'
-      - '.github/workflows/printing.yml'
-      - '.github/workflows/printing-macos.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'Cargo*'
-      - 'apps/wordcraft/**'
-      - 'apps/wordcraft-web/**'
-      - 'crates/ui-egui/**'
-      - '.github/workflows/printing.yml'
-      - '.github/workflows/printing-macos.yml'
+  schedule:
+    - cron: "43 5 * * *"
   workflow_dispatch:
 
 permissions:
