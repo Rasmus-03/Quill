@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The first steps of 1.2 (the plan lives in [`docs/release-plan-1.2.md`](docs/release-plan-1.2.md)):
+The first steps of 1.2 (the plan is in [`ROADMAP.md`](ROADMAP.md) and [`docs/roadmap.md`](docs/roadmap.md)):
 the build is trustworthy again, and the app carries its own name everywhere a user sees it.
 
 - **The macOS and Windows packages build again**. Since the rename to Quill, the packaging
