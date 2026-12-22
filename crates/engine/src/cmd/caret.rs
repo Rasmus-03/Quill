@@ -10,36 +10,39 @@ const EXTEND: &str = r#"{"extend"?: bool}"#;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("caret.left", "Left", "Navigation", |s, v| lr(s, v, true)).key("Left").params(EXTEND).pure(),
-        CommandSpec::new("caret.right", "Right", "Navigation", |s, v| lr(s, v, false)).key("Right").params(EXTEND).pure(),
-        CommandSpec::new("caret.up", "Up", "Navigation", |s, v| vert(s, v, -1)).key("Up").params(EXTEND).pure(),
-        CommandSpec::new("caret.down", "Down", "Navigation", |s, v| vert(s, v, 1)).key("Down").params(EXTEND).pure(),
+        CommandSpec::new("caret.left", "Left", "Navigation", |s, v| lr(s, v, true)).key("Left / Shift+Left").params(EXTEND).pure(),
+        CommandSpec::new("caret.right", "Right", "Navigation", |s, v| lr(s, v, false)).key("Right / Shift+Right").params(EXTEND).pure(),
+        CommandSpec::new("caret.up", "Up", "Navigation", |s, v| vert(s, v, -1)).key("Up / Shift+Up").params(EXTEND).pure(),
+        CommandSpec::new("caret.down", "Down", "Navigation", |s, v| vert(s, v, 1)).key("Down / Shift+Down").params(EXTEND).pure(),
         // In a right-to-left paragraph the word to the left is the next one.
         CommandSpec::new("caret.wordLeft", "Word Left", "Navigation", |s, v| mv(s, v, if rtl_para(s) { word_right } else { word_left }))
-            .key("Mod+Left / Alt+Left")
+            .key("Mod+Left / Alt+Left / Mod+Shift+Left")
             .params(EXTEND)
             .pure(),
         CommandSpec::new("caret.wordRight", "Word Right", "Navigation", |s, v| mv(s, v, if rtl_para(s) { word_left } else { word_right }))
-            .key("Mod+Right / Alt+Right")
+            .key("Mod+Right / Alt+Right / Mod+Shift+Right")
             .params(EXTEND)
             .pure(),
-        CommandSpec::new("caret.home", "Line Start", "Navigation", |s, v| line(s, v, true)).key("Home").params(EXTEND).pure(),
-        CommandSpec::new("caret.end", "Line End", "Navigation", |s, v| line(s, v, false)).key("End").params(EXTEND).pure(),
-        CommandSpec::new("caret.paraUp", "Paragraph Up", "Navigation", |s, v| mv(s, v, para_up)).key("Mod+Up / Alt+Up").params(EXTEND).pure(),
+        CommandSpec::new("caret.home", "Line Start", "Navigation", |s, v| line(s, v, true)).key("Home / Shift+Home").params(EXTEND).pure(),
+        CommandSpec::new("caret.end", "Line End", "Navigation", |s, v| line(s, v, false)).key("End / Shift+End").params(EXTEND).pure(),
+        CommandSpec::new("caret.paraUp", "Paragraph Up", "Navigation", |s, v| mv(s, v, para_up))
+            .key("Mod+Up / Alt+Up / Mod+Shift+Up")
+            .params(EXTEND)
+            .pure(),
         CommandSpec::new("caret.paraDown", "Paragraph Down", "Navigation", |s, v| mv(s, v, para_down))
-            .key("Mod+Down / Alt+Down")
+            .key("Mod+Down / Alt+Down / Mod+Shift+Down")
             .params(EXTEND)
             .pure(),
         CommandSpec::new("caret.docStart", "Document Start", "Navigation", |s, v| mv(s, v, |s, _| s.doc.start_of(s.sel.focus.story)))
-            .key("Mod+Home")
+            .key("Mod+Home / Mod+Shift+Home")
             .params(EXTEND)
             .pure(),
         CommandSpec::new("caret.docEnd", "Document End", "Navigation", |s, v| mv(s, v, |s, _| s.doc.end_of(s.sel.focus.story)))
-            .key("Mod+End")
+            .key("Mod+End / Mod+Shift+End")
             .params(EXTEND)
             .pure(),
-        CommandSpec::new("caret.pageUp", "Page Up", "Navigation", |s, v| page(s, v, -1)).key("PageUp").params(EXTEND).pure(),
-        CommandSpec::new("caret.pageDown", "Page Down", "Navigation", |s, v| page(s, v, 1)).key("PageDown").params(EXTEND).pure(),
+        CommandSpec::new("caret.pageUp", "Page Up", "Navigation", |s, v| page(s, v, -1)).key("PageUp / Shift+PageUp").params(EXTEND).pure(),
+        CommandSpec::new("caret.pageDown", "Page Down", "Navigation", |s, v| page(s, v, 1)).key("PageDown / Shift+PageDown").params(EXTEND).pure(),
         CommandSpec::new("caret.set", "Set Caret", "Navigation", set)
             .params(r#"{"pos": Pos, "extend"?: bool} | {"page": n, "x": pt, "y": pt}"#)
             .pure(),
