@@ -124,7 +124,9 @@ fn dispatch(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
     let Some(name) = key_name(key) else { return false };
     let reg = app.session.registry.clone();
     if let Some(spec) = app.session.keymap.resolve(&reg, &combo(m, name, true)) {
-        let _ = app.run(spec.id, json!({}));
+        // A caret command bound to a Shift-modified key extends the selection (#24).
+        let params = if m.shift { shift_variant_params(spec.id).unwrap_or_else(|| json!({})) } else { json!({}) };
+        let _ = app.run(spec.id, params);
         return true;
     }
     // Shift extends caret movement; Shift+Backspace still erases (#707).
