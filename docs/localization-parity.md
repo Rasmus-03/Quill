@@ -1,6 +1,6 @@
 # Localization parity with Microsoft Word
 
-> **Last reviewed:** 2026-11-25 · **Last updated:** 2026-11-25 · **Change:** minor (the interface-language counts and the six copied catalogs now match the code; previously minor: Thai grammar checks for repeated adjacent words and spaces before punctuation; previously trivial: Turkish interface catalog completed, 2,325 entries, #774; previously minor: Hungarian interface added; previously trivial: sorting and table numbers follow the text's language, #836, #837; previously minor: Polish interface; Polish proofing — spelling, grammar, hyphenation — and a proofing language per run; previously minor: Turkish interface added; previously major: first version; catalogs measured from `crates/ui-egui/src/i18n`, Word's languages from its bundle listing) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current status refresh: 19 picker languages, 18 catalogs, 4 proofing languages verified unchanged; pending-language PR count refreshed to the current tracker; previously minor: the interface-language counts and the six copied catalogs now match the code; previously minor: Thai grammar checks for repeated adjacent words and spaces before punctuation; previously trivial: Turkish interface catalog completed, 2,325 entries, #774; previously minor: Hungarian interface added; previously trivial: sorting and table numbers follow the text's language, #836, #837; previously minor: Polish interface; Polish proofing — spelling, grammar, hyphenation — and a proofing language per run; previously minor: Turkish interface added; previously major: first version; catalogs measured from `crates/ui-egui/src/i18n`, Word's languages from its bundle listing) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
 Interface languages, script support and proofing per language. How translation works (catalog
 format, adding a language, clean-room rule): `crates/ui-egui/src/i18n/mod.rs`.
@@ -17,7 +17,7 @@ native-speaker review (human).
 - **120 proofing tools** (`SharedSupport/Proofing Tools`): spellers for ~50 languages, grammar
   checkers for ~20, hyphenators for ~16, thesauri for ~20.
 
-## What WordCraft ships (measured)
+## What Quill ships (measured)
 
 - **19 interface languages in the picker**: English plus 18 catalogs — `zh-hans`, `zh-hant`, `ja`,
   `uk`, `es`, `pt-br`, Serbian `sr`/`sr-latn` (#250), Estonian `et`, Turkish `tr`, Russian
@@ -36,7 +36,7 @@ native-speaker review (human).
   catalog covers **661 (98%)**. Some newer dialog and pane strings (Equation tab tooltips, Zotero,
   Read Aloud, Backstage greetings) aren't wrapped in `tl!` yet, so they show in English in every
   language: the true share of visible strings is **~93–95%** (estimated).
-- Pending PRs: Norwegian Bokmål (#208) and Nynorsk (#210), Hebrew with RTL (#20).
+- Not yet shipped: Norwegian Bokmål, Nynorsk and Hebrew (RTL); no pending language PRs on 2026-12-22 (0 open issues, 1 open PR: #3, Quill 1.2).
 - **Proofing: English, Polish, Portuguese and Thai**, chosen per run from its language (`w:lang`, resolved through
   the styles; Review › Language and the status bar set it). Languages without proofing tools get
   no spelling or grammar marks (as in Word without the language's tools) instead of being flagged
@@ -140,7 +140,7 @@ Where the region comes from:
   language on the web, and on Windows the home location (Settings › Time & language › Region)
   with the display language. Word follows Windows' regional format instead, so an en-US format
   set by someone living in Germany gives A4 and a decimal comma here; reading the regional format
-  needs Win32 calls that are `unsafe` in Rust, which WordCraft forbids.
+  needs Win32 calls that are `unsafe` in Rust, which Quill forbids.
 
 Runs without preferences (`WORDCRAFT_NO_PREFS`) stay `en-US` unless `WORDCRAFT_REGION` is set, so
 agents and screenshots give the same result on every machine. The decimal separator belongs to
@@ -151,7 +151,7 @@ in any territory (`ja-PL` is `2.54 cm`), as CLDR's fallback to the language give
 
 Templates (Letter, Resume, Report) keep their own size. Not yet: Word's "Default paper size"
 preference of its own, and Word's locale-specific Normal margins (2,5 cm in some regions;
-WordCraft keeps 2,54 cm).
+Quill keeps 2,54 cm).
 
 ## Shared work (not in the per-language hours)
 
@@ -167,6 +167,7 @@ WordCraft keeps 2,54 cm).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Quill naming, pending-language status refreshed, and interface/proofing counts re-verified (19 picker languages, 18 catalogs, 4 proofing languages); estimates unchanged |
 | 2026-11-25 | minor | `pt-PT` is deleted and unregistered like the five copies before it: its catalog was the `pt-br` text (2,104 of 2,104 entries identical), so the picker offered Brazilian Portuguese under a second name. `pt-PT` locales read English until European Portuguese is written, and `no_catalog_is_a_copy_of_another` needs no exception |
 | 2026-11-25 | minor | `ar`, `hi`, `id`, `ko` and `vi` are deleted and unregistered, so those locales fall back to English instead of showing a Chinese interface; the per-language coverage and font tests `a889a05` deleted are restored, with `no_catalog_is_a_copy_of_another` and one coverage test that now checks both directions |
 | 2026-11-25 | minor | Interface-language counts measured against the code and made to agree: 25 entries in the picker (English, 18 real catalogs, six copies), catalogs 2,104–2,512 entries, and `ar`/`hi`/`id`/`ko`/`vi` recorded as copies of `zh-hans` (2,104 of 2,104 identical, 2,089 Han characters) and `pt-PT` as a copy of `pt-br` (2,104 of 2,104). They stay as they are; the picker and the translation work are unchanged |
