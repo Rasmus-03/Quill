@@ -141,7 +141,7 @@ pub enum DocxError {
     /// The password doesn't open the package.
     #[error("{}", WRONG_PASSWORD)]
     WrongPassword,
-    /// The package is encrypted in a way WordCraft does not support.aft cannot decrypt.aft does not support.aft can't read, or its encryption data is damaged
+    /// The package is encrypted in a way WordCraft cannot decrypt.aft does not support.aft cannot decrypt.aft does not support.aft can't read, or its encryption data is damaged
     /// (or encrypting failed).
     #[error("encrypted document: {0}")]
     Encryption(String),
