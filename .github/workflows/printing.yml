@@ -1,5 +1,6 @@
 # Exercise the native print host and all UI tests on PRs; the broad FreeBSD/ARM64 gates
-# stay on their existing nightly/release schedule.
+# stay on their existing nightly/release schedule. macOS print checks live in
+# printing-macos.yml so a missing hosted macOS runner cannot fail this run.
 name: Printing
 
 on:
@@ -10,6 +11,7 @@ on:
       - 'apps/wordcraft-web/**'
       - 'crates/ui-egui/**'
       - '.github/workflows/printing.yml'
+      - '.github/workflows/printing-macos.yml'
   push:
     branches: [main]
     paths:
@@ -18,6 +20,7 @@ on:
       - 'apps/wordcraft-web/**'
       - 'crates/ui-egui/**'
       - '.github/workflows/printing.yml'
+      - '.github/workflows/printing-macos.yml'
   workflow_dispatch:
 
 permissions:
@@ -33,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:

@@ -1,0 +1,62 @@
+# Exercise the native print host and all UI tests on macOS. This stays separate
+# from printing.yml because GitHub's hosted macOS runners can be short on
+# capacity: a job cancelled before it acquires a runner still fails its run,
+# even with continue-on-error. This workflow can fail without failing the
+# Linux and Windows Printing run.
+name: Printing macOS
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo*'
+      - 'apps/wordcraft/**'
+      - 'apps/wordcraft-web/**'
+      - 'crates/ui-egui/**'
+      - '.github/workflows/printing.yml'
+      - '.github/workflows/printing-macos.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo*'
+      - 'apps/wordcraft/**'
+      - 'apps/wordcraft-web/**'
+      - 'crates/ui-egui/**'
+      - '.github/workflows/printing.yml'
+      - '.github/workflows/printing-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: printing-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Print (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Native app and UI Clippy
+        run: cargo clippy -p quill -p wordcraft-ui-egui --all-targets --locked -- -D warnings
+
+      - name: Native app and UI tests
+        run: cargo test -p quill -p wordcraft-ui-egui --locked
