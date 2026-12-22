@@ -59,7 +59,7 @@ Original mathematics code in `crates/engine/src/cmd/mathcraft.rs`,
 
 ## Development
 
-The work list for the next release is
-[`docs/release-plan-1.2.md`](docs/release-plan-1.2.md) — shared with the agents that
-build Quill. The Word-parity backlog is [`docs/gaps.md`](docs/gaps.md), and what is
-Quill's own code is listed in [`FORK.md`](FORK.md).
+The roadmap is [`ROADMAP.md`](ROADMAP.md), with milestones and the current focus
+in [`docs/roadmap.md`](docs/roadmap.md). The Word-parity backlog is
+[`docs/gaps.md`](docs/gaps.md), and what is Quill's own code is listed in
+[`FORK.md`](FORK.md).
