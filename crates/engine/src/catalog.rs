@@ -12,7 +12,7 @@ File|Backstage|New|file.new
 File|Backstage|Open|file.open
 File|Backstage|Save|file.save
 File|Backstage|Save As|file.saveAs
-File|Backstage|Print|file.print
+File|Backstage|Print|file.printMarkup
 File|Backstage|Print Markup|file.printMarkup
 File|Backstage|Close|file.close
 File|Backstage|Info|file.info
