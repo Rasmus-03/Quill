@@ -39,6 +39,7 @@ pub mod section;
 pub mod smart_art;
 pub mod styles;
 pub mod symbol_fonts;
+pub mod sync;
 pub mod table;
 pub mod wordart;
 pub mod wrap;

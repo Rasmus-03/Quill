@@ -23,7 +23,7 @@ agent control. This page is the summary; the assessment is
 | **Essentials user** | **~63%** | estimated: core-feature depth × discounts for launch (×0.90), discoverability (×0.95), opening received files (×0.92) |
 | Remaining to **beta** | **~70–115 h** of Opus 5.5 agent wall-clock (open gaps #2–#4 and #6–#7; gaps #1 and #5 closed) plus owner decisions | estimated |
 | Remaining to **full parity** with Word desktop | **~750–1,250 h** to ~100% (70–80% parallelizable; ~650–1,100 h reaches ~95%, per the audience table) | estimated |
-| Commands / tests / code | **689 engine commands** · **2,285 `#[test]` functions + 4 property blocks** · **214,808 lines of Rust** in 22 workspace packages | measured (source, 2026-12-23; `cargo xtask stats`, `CommandSpec::new` count) |
+| Commands / tests / code | **689 engine commands** · **2,304 `#[test]` functions + 5 property blocks** · **215,601 lines of Rust** in 22 workspace packages | measured (source, 2026-12-23; `cargo xtask stats`, `CommandSpec::new` count) |
 | Releases | **v1.2.0** (2026-11-04): latest published GitHub release (macOS universal DMG and CLI zip); current `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is the Quill 1.2 release line | measured (GitHub, `Cargo.toml`, 2026-12-22) |
 | Open issues / PRs | **0 open issues · 1 open PR** (#3, Quill 1.2) | measured (GitHub, 2026-12-22) |
 

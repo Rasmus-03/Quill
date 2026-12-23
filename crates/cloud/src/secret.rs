@@ -84,15 +84,17 @@ impl SecretStore {
 
 /// Write a file only the user can read.
 #[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(path)
+        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
     file.write_all(bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
     file.sync_all().map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
@@ -101,7 +103,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 
 /// Write a file. The settings folder belongs to the user on every platform.
 #[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     std::fs::write(path, bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
 }
 

@@ -45,16 +45,27 @@ impl Reply {
 mod desktop {
     use std::time::Duration;
 
+    use zeroize::Zeroizing;
+
     use super::{Error, Reply};
 
     /// The HTTP client.
     pub struct Http {
         agent: ureq::Agent,
-        auth: String,
+        auth: Zeroizing<String>,
     }
 
     impl Http {
         pub fn new(auth: String, insecure: bool, ca_pem: Option<&str>) -> Result<Self, Error> {
+            Self::with_redirects(auth, insecure, ca_pem, 5)
+        }
+
+        /// A client that does not follow redirects, so an authorization header cannot travel to another address.
+        pub fn no_redirects(auth: String, insecure: bool, ca_pem: Option<&str>) -> Result<Self, Error> {
+            Self::with_redirects(auth, insecure, ca_pem, 0)
+        }
+
+        fn with_redirects(auth: String, insecure: bool, ca_pem: Option<&str>, max_redirects: u32) -> Result<Self, Error> {
             let tls = if let Some(pem) = ca_pem {
                 let cert =
                     ureq::tls::Certificate::from_pem(pem.as_bytes()).map_err(|e| Error::Config(format!("the certificate could not be read: {e}")))?;
@@ -69,16 +80,18 @@ mod desktop {
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(60)))
                 .timeout_connect(Some(Duration::from_secs(15)))
-                .max_redirects(5)
+                .max_redirects(max_redirects)
                 .tls_config(tls)
                 .build();
-            Ok(Self { agent: ureq::Agent::new_with_config(config), auth })
+            Ok(Self { agent: ureq::Agent::new_with_config(config), auth: Zeroizing::new(auth) })
         }
 
         /// Send a request and read the answer, at most `max` bytes.
         pub fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, max: u64) -> Result<Reply, Error> {
-            let mut builder =
-                ureq::http::Request::builder().method(method).uri(url).header("Authorization", &self.auth).header("User-Agent", "Quill/1.1");
+            let mut builder = ureq::http::Request::builder().method(method).uri(url).header("User-Agent", "Quill/1.1");
+            if !self.auth.is_empty() {
+                builder = builder.header("Authorization", self.auth.as_str());
+            }
             for (name, value) in headers {
                 builder = builder.header(*name, *value);
             }
@@ -118,6 +131,10 @@ mod browser {
 
     impl Http {
         pub fn new(_auth: String, _insecure: bool, _ca_pem: Option<&str>) -> Result<Self, Error> {
+            Ok(Self)
+        }
+
+        pub fn no_redirects(_auth: String, _insecure: bool, _ca_pem: Option<&str>) -> Result<Self, Error> {
             Ok(Self)
         }
 

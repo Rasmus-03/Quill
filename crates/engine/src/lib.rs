@@ -16,6 +16,7 @@ pub mod keymap;
 mod math;
 pub mod math_gallery;
 pub mod maxima;
+pub mod microsoft;
 pub mod print;
 pub mod ribbon;
 pub mod sample;
@@ -33,6 +34,7 @@ pub use io::Password;
 pub use keymap::KeyMap;
 pub use math::error::{MathError, MathErrorKind};
 pub use maxima::{MaximaError, MaximaErrorKind, MaximaService};
+pub use microsoft::{AUTO_UPLOAD_ALLOWED, UPLOAD_GUARANTEE_PROVEN, MicrosoftLocation, MicrosoftSync, SyncConflictRecord, SyncHistoryEntry, SyncStatus};
 pub use ribbon::RibbonLayout;
 pub use session::{
     CellRange, ColumnBlock, EditSnapshot, FindState, MathEdit, Prefs, Selection, Session, UNDO_LIST_MAX, ViewState, blank_document, set_system_locale,

@@ -93,6 +93,11 @@ fn is_range_instr(instr: &str) -> bool {
 
 /// The last paragraph of a block list: its last block, or inside a final table the last
 /// paragraph of its last cell (nested tables to [`MAX_TABLE_DEPTH`]).
+/// OOXML `ST_LongHexNumber`: eight hex digits, not all zero.
+fn valid_para_id(id: &str) -> bool {
+    id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
+}
+
 fn last_para_mut(out: &mut Blocks, depth: usize) -> Option<&mut Paragraph> {
     match Arc::make_mut(out.last_mut()?) {
         Block::Para(p) => Some(p),
@@ -328,6 +333,7 @@ impl Reader<'_> {
     fn read_para(&mut self, sc: &mut StoryCtx, e: &El, rels: &Rels, depth: usize) -> Paragraph {
         let mut pb = PB::default();
         let mut para = Paragraph::new();
+        para.sync_id = e.attr("w14:paraId").map(str::trim).filter(|id| valid_para_id(id)).map(str::to_ascii_uppercase);
         let mut mark_moves: [Option<&El>; 2] = [None, None];
         self.moves.closed_here = [None, None];
         for o in std::mem::take(&mut sc.pending) {

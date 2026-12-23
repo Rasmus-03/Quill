@@ -14,6 +14,7 @@ mod flat;
 mod package;
 mod read;
 mod smart_art;
+pub mod sync;
 mod units;
 mod wordml2003;
 mod write;

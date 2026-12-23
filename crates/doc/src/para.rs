@@ -757,6 +757,10 @@ pub struct Paragraph {
     /// Set when this paragraph ends a section (OOXML keeps `w:sectPr` on the last paragraph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<Box<SectionProps>>,
+    /// Stable paragraph identity for three-way sync (`w14:paraId` in DOCX). Not part of
+    /// equality: two paragraphs with the same content are equal regardless of their id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_id: Option<String>,
     /// Change counter for caches (not part of equality).
     #[serde(skip, default = "next_rev")]
     pub rev: u64,
@@ -788,6 +792,7 @@ impl Paragraph {
             mark: CharProps::default(),
             objects: Vec::new(),
             section: None,
+            sync_id: None,
             rev: next_rev(),
         }
     }
@@ -1181,6 +1186,7 @@ impl Paragraph {
             mark: if self.text.is_empty() && off == 0 { self.mark.clone() } else { carry },
             objects: tail_objs,
             section: self.section.take(),
+            sync_id: None,
             rev: next_rev(),
         };
         if tail.text.is_empty() {

@@ -375,6 +375,16 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                 if app.session.doc.settings.track_changes {
                     st(ui, tl!("Track Changes: On"));
                 }
+                if app.session.microsoft.is_active() {
+                    let sync_status = app.session.microsoft.effective_status(app.session.dirty);
+                    // The five required user-facing status texts are the Danish labels exactly;
+                    // keep them directly visible in Quill's status bar.
+                    let resp = st(ui, sync_status.label_da());
+                    let resp = if app.session.microsoft.detail.is_empty() { resp } else { resp.on_hover_text(&app.session.microsoft.detail) };
+                    if resp.clicked() {
+                        let _ = app.run("microsoft.status", json!({}));
+                    }
+                }
                 if app.session.prefs.overtype && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
                     let _ = app.run("text.overtype", json!({"value": false}));
                 }

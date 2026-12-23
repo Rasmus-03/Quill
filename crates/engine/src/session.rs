@@ -442,6 +442,8 @@ pub struct Session {
     pub vault: crate::vault::Vault,
     /// The Nextcloud account open in this session and what is known about the server.
     pub cloud: crate::cloud::Cloud,
+    /// Microsoft 365 / OneDrive / SharePoint sync state for the open document.
+    pub microsoft: crate::microsoft::MicrosoftSync,
     /// The system region (#838): the paper a new blank document starts on, the default
     /// measurement unit and the decimal separator. The front end sets it from the platform (the
     /// browser's locale on the web); headless sessions keep `en-US`. A region the user chose
@@ -686,6 +688,7 @@ impl Session {
             prefs: Prefs::default(),
             vault: Default::default(),
             cloud: Default::default(),
+            microsoft: Default::default(),
             system_region: Default::default(),
             keymap: crate::KeyMap::default(),
             ribbon: crate::RibbonLayout::default(),
@@ -1090,6 +1093,8 @@ impl Session {
             clip_history: _,
             // The cloud account: host wiring, not an edit.
             cloud: _,
+            // Microsoft 365 sync state: host wiring, not an edit.
+            microsoft: _,
             // Like the clipboard: session tools for math commands, not an edit.
             math_defs: _,
             math_last: _,

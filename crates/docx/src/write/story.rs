@@ -144,10 +144,12 @@ impl Writer<'_> {
     }
 
     fn para_inner(&mut self, w: &mut W, p: &Paragraph, rels: &mut PartRels, top: bool, depth: usize, framed: bool) {
-        let para_id = self.take_para_id(p);
-        match &para_id {
-            Some(id) => w.open("w:p", &[("w14:paraId", id), ("w14:textId", "77777777")]),
-            None => w.open("w:p", &[]),
+        let comment_id = self.take_para_id(p);
+        let sync_id = self.paragraph_id(p);
+        match (&comment_id, &sync_id) {
+            (Some(id), _) => w.open("w:p", &[("w14:paraId", id), ("w14:textId", "77777777")]),
+            (None, Some(id)) => w.open("w:p", &[("w14:paraId", id)]),
+            (None, None) => w.open("w:p", &[]),
         }
         let mut pp = p.props.clone();
         if !framed {

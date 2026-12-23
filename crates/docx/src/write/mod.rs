@@ -178,14 +178,42 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
     let mut rels = PartRels::default();
     let mut root = PartRels::default();
 
-    // Comments get paragraph ids before any story is written.
+    // Comments get paragraph ids before any story is written. A paragraph that already carries
+    // a stable sync id keeps it so commentEx and the paragraph agree across saves.
     let mut comment_paras: Vec<(u32, String)> = Vec::new();
-    for (i, (cid, c)) in doc.comments.iter().enumerate() {
+    let mut used_pids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for b in doc.body.iter().chain(doc.parts.values().flat_map(|p| p.blocks.iter())) {
+        if let Some(p) = b.as_para()
+            && let Some(id) = p.sync_id.as_deref().filter(|id| valid_para_id(id))
+        {
+            used_pids.insert(id.to_ascii_uppercase());
+        }
+    }
+    let mut next_pid = 0x1000_0001u32;
+    let mut fresh_pid = || loop {
+        let pid = format!("{:08X}", next_pid);
+        next_pid = next_pid.wrapping_add(1);
+        if next_pid < 0x1000_0000 {
+            next_pid = 0x1000_0001;
+        }
+        if used_pids.insert(pid.clone()) {
+            return pid;
+        }
+    };
+    for (cid, c) in &doc.comments {
         if let Some(part) = doc.parts.get(&c.part)
             && let Some(last) = part.blocks.iter().rev().find_map(|b| b.as_para())
         {
-            let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
-            wr.para_ids.insert(last as *const _ as usize, pid.clone());
+            let pid = last
+                .sync_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| valid_para_id(id))
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| fresh_pid());
+            if last.sync_id.is_none() {
+                wr.para_ids.insert(last as *const _ as usize, pid.clone());
+            }
             comment_paras.push((*cid, pid));
         }
     }
@@ -630,6 +658,15 @@ impl Writer<'_> {
 
     fn take_para_id(&self, p: &wordcraft_doc::Paragraph) -> Option<String> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
+    }
+
+    /// A writable `w14:paraId`: the comment paragraph id if any, else the stable sync id.
+    pub(super) fn paragraph_id(&self, p: &wordcraft_doc::Paragraph) -> Option<String> {
+        if let Some(id) = self.take_para_id(p) {
+            return Some(id);
+        }
+        let id = p.sync_id.as_deref()?.trim();
+        valid_para_id(id).then(|| id.to_ascii_uppercase())
     }
 
     /// Whether `p` holds a reference to the note being written.
@@ -1345,4 +1382,9 @@ fn bibliography_props_xml() -> Vec<u8> {
     w.close("ds:schemaRefs");
     w.close("ds:datastoreItem");
     w.into_bytes()
+}
+
+/// OOXML `ST_LongHexNumber`: eight hex digits, not all zero.
+fn valid_para_id(id: &str) -> bool {
+    id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
 }

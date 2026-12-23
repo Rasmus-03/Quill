@@ -1,5 +1,7 @@
 //! Cloud files: a Nextcloud/WebDAV client for the files a server keeps.
 //!
+//! Microsoft 365 sign-in and read-only OneDrive/SharePoint access live in [`graph`].
+//!
 //! Quill talks to a Nextcloud server the way a desktop client does: files are listed over
 //! WebDAV ([`dav`]), the server's own information, public share links, full-text search and
 //! file versions come from the OCS API ([`ocs`]). The client is deliberately small and bounded:
@@ -18,6 +20,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod dav;
+pub mod graph;
 mod http;
 mod ocs;
 mod secret;

@@ -106,6 +106,7 @@ pub fn registry() -> Registry {
     v.extend(tools::specs());
     v.extend(crate::vault::specs());
     v.extend(crate::cloud::specs());
+    v.extend(crate::microsoft::specs());
     v.extend(templates::specs());
     v.extend(protect::specs());
     v.extend(speech::specs());
