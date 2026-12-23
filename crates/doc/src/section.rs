@@ -736,6 +736,10 @@ fn is_horizontal(d: &crate::props::TextDirection) -> bool {
 }
 
 impl SectionProps {
+    /// Just the formatting: without the header and footer references and the tracked change.
+    pub fn formatting(&self) -> SectionProps {
+        SectionProps { headers: Default::default(), footers: Default::default(), fmt_change: None, ..self.clone() }
+    }
     /// Width of the text area, points.
     pub fn text_width(&self) -> f32 {
         (self.page_w - self.margin_left - self.margin_right - self.gutter).max(18.0)

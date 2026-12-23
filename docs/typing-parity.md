@@ -1,6 +1,6 @@
 # Typing parity with Word
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current status refresh; selection-key coverage is recorded in `ui-parity.md` and `gaps.md` row 24 at 142 commands / 177 key combinations; previously trivial: Track Changes: Accept All after a tracked delete from a paragraph end keeps the next paragraph; Reject All after typing into an empty paragraph keeps it (#864); previously minor: Correct TWo INitial CApitals, cAPS LOCK and table-cell capitals, #544; previously trivial: complex-script caret and Backspace, #604; Move Paragraph Up/Down, Promote/Demote, Go Back and Alt+X keys, #343) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (gap #5 closed: dragging selected text and cut/paste record tracked moves, while Move Paragraph Up/Down remains untracked; previously minor: Quill naming and current status refresh; selection-key coverage is recorded in `ui-parity.md` and `gaps.md` row 24 at 142 commands / 177 key combinations; previously trivial: Track Changes: Accept All after a tracked delete from a paragraph end keeps the next paragraph; Reject All after typing into an empty paragraph keeps it (#864); previously minor: Correct TWo INitial CApitals, cAPS LOCK and table-cell capitals, #544; previously trivial: complex-script caret and Backspace, #604; Move Paragraph Up/Down, Promote/Demote, Go Back and Alt+X keys, #343) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
 What Word does when you type, observed black-box (same keystrokes typed into Word and
 Quill, results read back paragraph by paragraph) and pinned by tests in
@@ -147,9 +147,9 @@ Word.
 
 - Word's body font Aptos isn't installed outside Office; our substitute (Carlito, else Helvetica
   Neue) is wider, so lines wrap earlier than in Word. Needs a metric-matched open substitute.
-- Moving paragraphs with Track Changes on isn't recorded as a tracked move; whole table rows
-  don't move yet (a selection across cells is refused). Go Back's places aren't mapped through
-  later edits (they are clamped to the document).
+- Move Paragraph Up/Down with Track Changes on isn't recorded as a tracked move (cut/paste and
+  dragging selected text are); whole table rows don't move yet (a selection across cells is
+  refused). Go Back's places aren't mapped through later edits (they are clamped to the document).
 - Not yet compared: keystroke-by-keystroke comparison of Correct TWo INitial CApitals, cAPS LOCK
   and table-cell capitals (implemented from Word's AutoCorrect options; Word's exception list
   not compared); the rows marked ¹ above.
@@ -168,6 +168,7 @@ Word.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | trivial | Gap #5: dragging selected text records a tracked move when Track Changes and Track moves are on and the text is move-sized; Move Paragraph Up/Down remains untracked |
 | 2026-12-22 | minor | Quill naming and current status refresh; selection-key coverage noted; typing estimates unchanged |
 | 2026-10-12 | trivial | Track Changes: Accept All after a tracked delete from a paragraph end keeps the next paragraph; Reject All after typing into an empty paragraph keeps it (#864) |
 | 2026-10-12 | minor | AutoCorrect: Correct TWo INitial CApitals, accidental cAPS LOCK, capitalize first letter of table cells (#544) |

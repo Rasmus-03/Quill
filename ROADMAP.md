@@ -1,8 +1,8 @@
 # Quill roadmap
 
-**Stage: alpha** · next: beta, ~15 points (60% → 75% ready for real work) and ~75–125 h away plus owner decisions
+**Stage: alpha** · next: beta, ~15 points (60% → 75% ready for real work) and ~70–115 h away plus owner decisions
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (current state refreshed for Quill: 71-file DOCX corpus closed, content controls and move tracking landed, direct printing landed, 19 UI languages and 4 proofing languages, current catalog and code counts, v1.2.0 published, open PR #3; readiness estimates retained from 2026-10-10; previously minor: progress log release 1.1.0; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (structured math-engine errors: MathError/MathErrorKind, MaximaError/MaximaErrorKind and CmdError::Math let the UI distinguish syntax, policy, limits, input, units, solver and Maxima service failures while messages and security gates stay intact; measured counts refreshed to 2,285 tests / 214,808 lines; previously minor: math pipeline split into internal AST, parser, notation normalization, validation and Maxima code generation; Unicode operators, roots, superscripts and degrees are parsed directly instead of rewritten as a string; previously minor: persistent per-session Maxima service: one Maxima process per document session with version check, framed requests, timeout/cancel, restart, reset and cached definitions; previously minor: current state refreshed for Quill: 71-file DOCX corpus closed, content controls and move tracking landed, direct printing landed, 19 UI languages and 4 proofing languages, current catalog and code counts, v1.2.0 published, open PR #3; readiness estimates retained from 2026-10-10; previously minor: progress log release 1.1.0; previously major: full re-measure against Word for Mac 16.113.4) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
 > **Printing update:** 2026-10-12 · direct desktop printing through craft-print; remaining print dialog depth is gap #6.
 
@@ -21,9 +21,9 @@ agent control. This page is the summary; the assessment is
 | **Ready for real work** (full target) | **~60%** (55–63%) | estimated, additive weighted sum over the dimensions |
 | **Mainstream practitioner** | **~55%** | estimated: weekly-work depth × discounts for interaction (×0.93), stability (×0.90), file exchange (×0.90) |
 | **Essentials user** | **~63%** | estimated: core-feature depth × discounts for launch (×0.90), discoverability (×0.95), opening received files (×0.92) |
-| Remaining to **beta** | **~75–125 h** of Opus 5.5 agent wall-clock (open gaps #2–#7; gap #1 closed 2026-11-17) plus owner decisions | estimated |
+| Remaining to **beta** | **~70–115 h** of Opus 5.5 agent wall-clock (open gaps #2–#4 and #6–#7; gaps #1 and #5 closed) plus owner decisions | estimated |
 | Remaining to **full parity** with Word desktop | **~750–1,250 h** to ~100% (70–80% parallelizable; ~650–1,100 h reaches ~95%, per the audience table) | estimated |
-| Commands / tests / code | **688 engine commands** · **2,226 `#[test]` functions + 4 property blocks** · **210,726 lines of Rust** in 22 workspace packages | measured (source, 2026-12-22; `cargo xtask stats`, `CommandSpec::new` count) |
+| Commands / tests / code | **689 engine commands** · **2,285 `#[test]` functions + 4 property blocks** · **214,808 lines of Rust** in 22 workspace packages | measured (source, 2026-12-23; `cargo xtask stats`, `CommandSpec::new` count) |
 | Releases | **v1.2.0** (2026-11-04): latest published GitHub release (macOS universal DMG and CLI zip); current `main` workspace version is 1.1.0 with Unreleased 1.2 work; open PR #3 is the Quill 1.2 release line | measured (GitHub, `Cargo.toml`, 2026-12-22) |
 | Open issues / PRs | **0 open issues · 1 open PR** (#3, Quill 1.2) | measured (GitHub, 2026-12-22) |
 
@@ -47,14 +47,15 @@ and 1 open PR on 2026-12-22) are in
 merge, open and save .docx) work end to end and ship as signed builds on every desktop platform
 and the web. **Why not beta:** the real-world DOCX corpus (71 Apache POI files) now round-trips
 with zero losses, and content controls, formatting/move revisions and direct desktop printing
-have landed. Remaining beta gaps are #2–#7: remaining native ink forms are not read; charts and
-SmartArt from Word are kept on save but stay read-only; pagination still differs from Word (no
-Aptos-metric substitute, legacy compatibility options mostly untested, no page-by-page Word
-harness); drag-and-drop moves and some tracked style/table/section changes remain; print dialog
-depth (driver tray/options, pages per sheet) and dialog depth (56 modal dialogs vs Word's ~100)
-are incomplete; the October crash, hang and Windows write-failure reports are closed on GitHub
-(0 open issues, 1 open PR on 2026-12-22) but need verification on real hardware and an
-autosave/recovery soak test. Open gaps #2–#7 in [`docs/gaps.md`](docs/gaps.md) are the beta list.
+have landed. Gap #5 (tracking edge cases) closed 2026-12-22: drag-and-drop moves, move options and
+tracked style/table/section changes landed. Remaining beta gaps are #2–#4 and #6–#7: remaining
+native ink forms are not read; charts and SmartArt from Word are kept on save but stay read-only;
+pagination still differs from Word (no Aptos-metric substitute, legacy compatibility options
+mostly untested, no page-by-page Word harness); print dialog depth (driver tray/options, pages
+per sheet) and dialog depth (56 modal dialogs vs Word's ~100) are incomplete; the October crash,
+hang and Windows write-failure reports are closed on GitHub (0 open issues, 1 open PR on
+2026-12-22) but need verification on real hardware and an autosave/recovery soak test. Open gaps
+#2–#4 and #6–#7 in [`docs/gaps.md`](docs/gaps.md) are the beta list.
 All six core workflows pass the
 [alpha gate](docs/roadmap.md#alpha-gate-core-workflows) end to end on macOS, with save and reopen;
 real-world .docx and desktop printing have both landed since the gate was first checked.
@@ -135,12 +136,14 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 2. Preserve remaining native ink forms and close object gaps (gap #2, 4–8 h; gap #10, 20–30 h); chart/SmartArt editing from Word remains open (#13, 35–55 h, after beta).
 3. Stability sweep (gap #3, 20–30 h): verify the October crash, hang and Windows write-failure reports remain fixed on real hardware (tracker clean on 2026-12-22), and add the missing autosave/recovery soak test.
 4. Pagination fidelity (gap #4, 30–50 h + owner font decision): column balancing before continuous sections (#350) and long footnote continuation (#352) have landed; remaining: Aptos-metric font, legacy compatibility options, page-by-page Word comparison harness.
-5. Remaining beta gaps: tracking edge cases (#5, 5–8 h: drag-and-drop moves, move options, tracked style/table/section changes; move tracking, formatting revisions and content controls have landed), print dialog depth (#6, 5–8 h: driver tray/options and pages per sheet; direct desktop printing through craft-print has landed), dialog depth (#7, 11–19 h: 56 modal dialogs vs Word's ~100).
+5. Remaining beta gaps: print dialog depth (#6, 5–8 h: driver tray/options and pages per sheet; direct desktop printing through craft-print has landed) and dialog depth (#7, 11–19 h: 56 modal dialogs vs Word's ~100). Gap #5 (tracking edge cases) closed 2026-12-22: drag-and-drop moves, move options and tracked style/table/section changes landed.
 
 ## Progress log
 
 | Date | What landed |
 |---|---|
+| 2026-12-22 | Persistent Maxima service: each document session owns one Maxima process with version check, framed requests, timeout/cancel, restart after death, controlled reset and serialized access; unchanged prelude/definitions and earlier session variables are reused across calculations and graphs |
+| 2026-12-22 | Tracking edge cases (gap #5 closed): Track Changes Options sets Track moves and Moved from/to marks and colours; selected text drags to a new place (`edit.dragMove`); tracked style-definition changes, table/row/cell/section formatting and drag moves round-trip; 689 engine commands, 2,233 tests |
 | 2026-12-22 | Word's default selection keys (t131): Shift+arrows/Home/End/PageUp/PageDown and Mod+Shift word, paragraph and document selection extend the caret selection; 142 commands bound to 177 key combinations (live registry, `quill-cli commands --json`, 2026-12-22), with gaps row 24 and ui-parity updated |
 | 2026-12-08 | `.doc` writing (t081): a minimal Word 97-2003 writer saves the body's text and paragraph breaks as a valid compound file; the reader reopens it. Direct formatting, styles, tables, pictures and the other stories remain read-only, and Word 6/95 files are still refused |
 | 2026-11-23 | Draw › Ink to Shape now recognizes a one-stroke arrow drawn as a shaft to its tip and two wings; Ink to Math, pressure and rendering/editing Word InkML remain open |
@@ -293,6 +296,10 @@ Ranked, to beta (detail and remaining milestones in [docs/roadmap.md](docs/roadm
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-23 | minor | Structured math-engine errors: MathError/MathErrorKind, MaximaError/MaximaErrorKind and CmdError::Math let the UI distinguish syntax, policy, limits, input, units, solver and Maxima service failures; existing messages and security gates retained; measured counts refreshed to 2,285 tests / 214,808 lines; readiness estimates retained from 2026-10-10 |
+| 2026-12-23 | minor | Math pipeline split into internal AST, parser, notation normalization, validation and Maxima code generation; measured counts refreshed to 2,266 tests / 214,154 lines; readiness estimates retained from 2026-10-10 |
+| 2026-12-22 | minor | Persistent Maxima service per document session (version check, framed requests, timeout/cancel, restart, reset, serialized access, cached prelude/definitions); measured counts refreshed to 2,247 tests / 212,450 lines; readiness estimates retained from 2026-10-10 |
+| 2026-12-22 | minor | Gap #5 closed (tracking edge cases): drag-and-drop moves, move options, tracked style/table/section and style-definition changes; beta list narrowed to gaps #2–#4 and #6–#7 (~70–115 h + owner decisions); measured counts 689 commands / 2,233 tests / 211,526 lines; estimates retained from 2026-10-10 |
 | 2026-12-22 | minor | Refreshed for Quill: title and prose renamed; current state (71-file DOCX corpus, content controls, move tracking and direct printing landed; 19 UI / 4 proofing languages; 496/506 catalog; 688 engine commands; 2,225 tests; v1.2.0 published; 0 open issues / 1 open PR); beta list narrowed to gaps #2–#7 (~75–125 h + owner decisions); readiness estimates retained from 2026-10-10; progress-log separator fixed |
 | 2026-10-20 | minor | Progress log: Obsidian vault workspace (Navigation pane, search, note open/save/export, lossless Markdown round-trip) |
 | 2026-10-20 | trivial | Progress log: the Paste Options button after a paste |

@@ -1,6 +1,10 @@
 use serde_json::Value;
 
-use super::mathcraft::{base_prelude, batch, check_maxima_safe_with, def_names, defs, err, math_input};
+use super::mathcraft::{ValidatedDefinitions, base_prelude, batch, math_input, validated_defs};
+use crate::math::ast::Expr;
+use crate::math::codegen::{MaximaCommand, RotationAxis};
+use crate::math::error::MathError;
+use crate::math::pipeline::parse_checked;
 use crate::{CmdError, CmdResult, CommandSpec, Session};
 
 fn linear_algebra_prelude() -> Vec<String> {
@@ -9,52 +13,56 @@ fn linear_algebra_prelude() -> Vec<String> {
     prelude
 }
 
-fn calculate(s: &mut Session, build: impl FnOnce(&str) -> String, what: &str) -> CmdResult {
+fn calculate(s: &mut Session, build: impl FnOnce(Expr) -> MaximaCommand, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = input.trim().replace(',', ".");
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    let result = batch(&linear_algebra_prelude(), &defs(s), &build(&expr)).map_err(|e| err(format!("Could not {what}: {e}")))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let command = build(expr);
+    let result =
+        batch(s, &linear_algebra_prelude(), &d, &command.to_maxima()).map_err(|e| MathError::Maxima(e.with_context(format!("Could not {what}"))))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
 }
 
 fn vector_dot(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = input.trim().replace(',', ".");
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    let command = format!("sum({}[i]*{}[i],i,1,length({}))", expr, expr, expr);
-    let result = batch(&linear_algebra_prelude(), &defs(s), &command).map_err(|e| err(format!("Could not calculate the vector dot product: {e}")))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let command = MaximaCommand::vector_dot(expr);
+    let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the vector dot product")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
 }
 
 fn vector_cross(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = input.trim().replace(',', ".");
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    let command = format!("cross_product({expr})");
-    let result =
-        batch(&linear_algebra_prelude(), &defs(s), &command).map_err(|e| err(format!("Could not calculate the vector cross product: {e}")))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let command = MaximaCommand::vector_cross(expr);
+    let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the vector cross product")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
 }
 
 fn vector_norm(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = input.trim().replace(',', ".");
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    let command = format!("sqrt(sum({}[i]^2,i,1,length({})))", expr, expr);
-    let result = batch(&linear_algebra_prelude(), &defs(s), &command).map_err(|e| err(format!("Could not calculate the vector norm: {e}")))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let command = MaximaCommand::vector_norm(expr);
+    let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the vector norm")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
 }
 
 fn matrix_transpose(s: &mut Session, _: &Value) -> CmdResult {
-    calculate(s, |expr| format!("transpose({expr})"), "transpose the matrix")
+    calculate(s, |expr| MaximaCommand::call("transpose", vec![expr]), "transpose the matrix")
 }
 
 fn matrix_rank(s: &mut Session, _: &Value) -> CmdResult {
-    calculate(s, |expr| format!("rank({expr})"), "calculate the matrix rank")
+    calculate(s, |expr| MaximaCommand::call("rank", vec![expr]), "calculate the matrix rank")
 }
 
 fn matrix_eigenvectors(s: &mut Session, _: &Value) -> CmdResult {
-    calculate(s, |expr| format!("eigenvectors({expr})"), "calculate the matrix eigenvectors")
+    calculate(s, |expr| MaximaCommand::call("eigenvectors", vec![expr]), "calculate the matrix eigenvectors")
 }
 
 fn rotation_params(v: &Value) -> Result<(String, f64), CmdError> {
@@ -71,19 +79,17 @@ fn rotation_params(v: &Value) -> Result<(String, f64), CmdError> {
 
 fn rotate_3d(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let vector = input.trim().replace(',', ".");
-    check_maxima_safe_with(&vector, &def_names(s))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let vector = parse_checked(input.trim(), &allowed)?;
     let (axis, angle) = rotation_params(v)?;
-    let radians = format!("({angle}*%pi/180)");
-    let c = format!("cos({radians})");
-    let sn = format!("sin({radians})");
-    let rotation = match axis.as_str() {
-        "x" => format!("matrix([1,0,0],[0,{c},-{sn}],[0,{sn},{c}])"),
-        "y" => format!("matrix([{c},0,{sn}],[0,1,0],[-{sn},0,{c}])"),
-        _ => format!("matrix([{c},-{sn},0],[{sn},{c},0],[0,0,1])"),
+    let axis = match axis.as_str() {
+        "x" => RotationAxis::X,
+        "y" => RotationAxis::Y,
+        _ => RotationAxis::Z,
     };
-    let command = format!("{rotation}.matrix([{}]).transpose()", vector.trim_matches(['[', ']']));
-    let result = batch(&linear_algebra_prelude(), &defs(s), &command).map_err(|e| err(format!("Could not rotate the 3D vector: {e}")))?;
+    let command = MaximaCommand::rotate_3d(vector, axis, angle);
+    let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not rotate the 3D vector")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
 }
 

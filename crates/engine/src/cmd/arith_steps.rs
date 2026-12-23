@@ -10,8 +10,8 @@
 //! * `Err` — a real problem (a contradicting trailing answer, or a value
 //!   too large to step exactly): never show steps that disagree.
 
-use super::mathcraft::err;
 use crate::CmdError;
+use crate::math::error::MathError;
 
 /// Stepped arithmetic for a selection: one steps text or a clean fallback.
 pub(crate) fn arithmetic_steps(raw: &str, expr: &str) -> Result<Option<(String, String)>, CmdError> {
@@ -31,7 +31,7 @@ pub(crate) fn arithmetic_steps(raw: &str, expr: &str) -> Result<Option<(String, 
     let want = match wanted {
         Some(text) => match parse_arith(text).and_then(|mut n| arith_eval(&mut n)) {
             Some(w) => Some(w),
-            None => return Err(err("The answer after '=' is not plain arithmetic (numbers only); use Calculate".to_string())),
+            None => return Err(MathError::input("The answer after '=' is not plain arithmetic (numbers only); use Calculate").into()),
         },
         None => None,
     };
@@ -40,7 +40,7 @@ pub(crate) fn arithmetic_steps(raw: &str, expr: &str) -> Result<Option<(String, 
     if let Some(w) = want
         && w != value
     {
-        return Err(err("The answer after '=' doesn't match the expression — recompute first (Calculate)".to_string()));
+        return Err(MathError::input("The answer after '=' doesn't match the expression — recompute first (Calculate)").into());
     }
     // A single number has no steps: the green ` = answer` semantics still
     // apply (the caller paints what trails ` = `).
@@ -378,9 +378,9 @@ fn fold_to_end(root: &mut Arith, steps: &mut Vec<String>) -> Result<Rat, CmdErro
         if let Arith::V(v) = root {
             return Ok(*v);
         }
-        let changed = arith_fold_one(root, steps).ok_or_else(|| err("Could not step this calculation exactly; use Calculate".to_string()))?;
+        let changed = arith_fold_one(root, steps).ok_or_else(|| MathError::solve("Could not step this calculation exactly; use Calculate"))?;
         if !changed {
-            return Err(err("Could not step this calculation exactly; use Calculate".to_string()));
+            return Err(MathError::solve("Could not step this calculation exactly; use Calculate").into());
         }
         let now = arith_shown(root);
         if now != prev {

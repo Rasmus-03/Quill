@@ -65,6 +65,8 @@ pub struct CanvasState {
     /// A drag started inside an equation: the math position where the press
     /// landed. While held, moving extends an in-equation highlight from it.
     math_drag: Option<wordcraft_doc::math_edit::MathPos>,
+    /// Selected text being dragged toward a new place.
+    text_drag: Option<TextDrag>,
     pub last_highlight: String,
     pub last_font_color: String,
     pub last_shading: String,
@@ -177,6 +179,7 @@ impl Default for CanvasState {
             last_press: None,
             unit_drag: None,
             math_drag: None,
+            text_drag: None,
             last_highlight: "yellow".into(),
             last_font_color: "C00000".into(),
             last_shading: "FFF2CC".into(),
@@ -225,6 +228,15 @@ impl Default for CanvasState {
 }
 
 /// See [`CanvasState::unit_drag`].
+/// A drag of selected text toward a new place: where it was pressed, the drop position under
+/// the pointer and whether the pointer moved far enough to count as a drag rather than a click.
+#[derive(Clone)]
+struct TextDrag {
+    start: Pos2,
+    target: Pos,
+    moved: bool,
+}
+
 struct UnitDrag {
     unit: &'static str,
     /// Clicks in a row that made it (2 or 3; 1 for Ctrl/⌘+click).
@@ -1103,6 +1115,17 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             }
         }
         app.canvas.mini_anchor = first;
+        // Dragging selected text: a bar shows where the text will land.
+        if let Some(td) = app.canvas.text_drag.as_ref().filter(|d| d.moved)
+            && let Some(c) = layout.caret_on(&td.target, app.session.page_hint)
+            && let Some(pr) = rects.get(c.page)
+        {
+            let s = layout.pages.get(c.page).map_or(geo.scale, |page| page_screen_scale(*pr, page, geo.scale));
+            let x = (pr.min.x + c.x * s).round() + 0.5;
+            let y0 = pr.min.y + c.top * s;
+            let y1 = y0 + c.height.max(c.width) * s;
+            painter.line_segment([pos2(x, y0), pos2(x, y1)], Stroke::new(2.0, t.accent));
+        }
         // Content controls: the frame of the one the caret is in (all of them in Design Mode).
         crate::content_controls::paint(app, &painter, &t, &layout, &rects, geo.scale);
         // Read Aloud: the sentence being spoken.
@@ -1775,7 +1798,57 @@ fn clamped_scroll(before: egui::Vec2, delta: egui::Vec2, max: egui::Vec2) -> egu
     (before - delta).clamp(egui::Vec2::ZERO, max)
 }
 
+/// The pointer while selected text is being dragged: update the drop point, and on release move
+/// the text there (or collapse the selection when the press didn't move).
+fn text_drag_pointer(app: &mut WordApp, ui: &Ui, rects: &[Rect], layout: &DocLayout, scale: f32) {
+    let Some(mut td) = app.canvas.text_drag.clone() else { return };
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let down = ui.input(|i| i.pointer.primary_down());
+    if down {
+        if let Some(p) = pointer {
+            if !td.moved && p.distance(td.start) > 4.0 {
+                td.moved = true;
+            }
+            if td.moved {
+                let p = app.canvas.viewport.map_or(p, |vp| vp.clamp(p));
+                if let Some((page, x, y)) = page_at(rects, layout, scale, p) {
+                    let story = app.session.sel.focus.story;
+                    if let Some(pos) = layout.hit(page, x, y, story) {
+                        td.target = pos;
+                        app.session.page_hint = page;
+                        app.canvas.caret_visible_since = crate::now_ms();
+                    }
+                }
+            }
+        }
+        app.canvas.text_drag = Some(td);
+        return;
+    }
+    app.canvas.text_drag = None;
+    app.canvas.dragging = false;
+    if td.moved {
+        let (a, b) = app.session.sel.ordered();
+        // Dropping on the selection itself changes nothing.
+        let on_selection = td.target.story == a.story && td.target >= a && td.target <= b;
+        if !on_selection {
+            let pj = serde_json::to_value(&td.target).unwrap_or_default();
+            if let Err(e) = app.run("edit.dragMove", json!({"to": pj})) {
+                app.status(e);
+            }
+        }
+    } else {
+        // A plain click inside the selection collapses it where it was clicked.
+        let pj = serde_json::to_value(&td.target).unwrap_or_default();
+        let _ = app.run("caret.set", json!({"pos": pj}));
+    }
+}
+
 fn mouse(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect], layout: &DocLayout, scale: f32) {
+    // Dragging selected text toward a new place owns the pointer until release.
+    if app.canvas.text_drag.is_some() {
+        text_drag_pointer(app, ui, rects, layout, scale);
+        return;
+    }
     // A pen or the eraser (Draw tab) owns the pointer.
     if crate::ink::pointer(app, ui, resp, rects, layout, scale) {
         return;
@@ -1984,6 +2057,27 @@ fn mouse(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect], layo
             app.canvas.column_drag = Some(((page, x, y), (page, x, y)));
             app.canvas.dragging = true;
             return;
+        }
+        // A press inside the current selection starts a drag-and-drop of that text (Word); a
+        // plain click without motion collapses the selection on release.
+        if clicks == 1 && !mods.alt && !mods.shift && !mods.command && app.session.painter.is_none() && !app.session.sel.is_collapsed() {
+            let (a, b) = app.session.sel.ordered();
+            let inside = a.story == story
+                && layout.selection_rects(&app.session.doc, &a, &b, app.session.page_hint).iter().any(|(pi, r)| {
+                    let Some(pr) = rects.get(*pi) else { return false };
+                    let sc = layout.pages.get(*pi).map_or(scale, |page| page_screen_scale(*pr, page, scale));
+                    let sr = Rect::from_min_size(pos2(pr.min.x + r.x * sc, pr.min.y + r.y * sc), vec2(r.w * sc, r.h * sc));
+                    *pi == page && sr.contains(p)
+                });
+            if inside {
+                app.canvas.column_drag = None;
+                app.canvas.unit_drag = None;
+                app.canvas.math_drag = None;
+                app.canvas.dragging = true;
+                app.canvas.text_drag = Some(TextDrag { start: p, target: pos.clone(), moved: false });
+                app.canvas.caret_visible_since = crate::now_ms();
+                return;
+            }
         }
         app.canvas.column_drag = None;
         let _ = app.run("caret.set", json!({"pos": pj, "extend": mods.shift}));
@@ -2950,6 +3044,73 @@ mod tests {
             _ => panic!("the equation is not there"),
         };
         assert_eq!((m.pos.path.len(), m.pos.off), (0, end), "through every unit of the equation");
+    }
+
+    /// #5: dragging selected text to another place moves it there, and a plain click inside the
+    /// selection collapses it without moving anything.
+    #[test]
+    fn dragging_selected_text_moves_it() {
+        use egui::{Event, PointerButton};
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        a.run("view.commentsPane", json!({"value": false})).unwrap();
+        a.run("document.setText", json!({"text": "Alpha beta gamma"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        let screen = |h: &mut egui_kittest::Harness<'_, WordApp>, pos: Pos| {
+            let c = h.state_mut().session.layout().caret(&pos).expect("caret");
+            page_to_screen(h.state_mut(), c.page, c.x + 1.0, c.top + c.height / 2.0).expect("on screen")
+        };
+        let button =
+            |at: Pos2, pressed: bool| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let text = |h: &egui_kittest::Harness<'_, WordApp>| h.state().session.doc.body[0].as_para().unwrap().text.clone();
+        // Select " beta" and drag it past "gamma": the text moves there.
+        h.state_mut().run("select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 10}})).unwrap();
+        for _ in 0..3 {
+            h.step();
+        }
+        let (from, to) = (screen(&mut h, Pos::body(0, 7)), screen(&mut h, Pos::body(0, 16)));
+        h.event(Event::PointerMoved(from));
+        h.event(button(from, true));
+        h.step();
+        for k in 1..=4 {
+            h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 4.0)));
+            h.step();
+        }
+        h.event(button(to, false));
+        for _ in 0..3 {
+            h.step();
+        }
+        assert_eq!(text(&h), "Alpha gamma beta");
+
+        // Let the double-click time pass before the next press.
+        for _ in 0..40 {
+            h.step();
+        }
+        // A plain click inside the selection only collapses it.
+        h.state_mut().run("document.setText", json!({"text": "Alpha beta gamma"})).unwrap();
+        h.state_mut().run("select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 10}})).unwrap();
+        for _ in 0..3 {
+            h.step();
+        }
+        let at = screen(&mut h, Pos::body(0, 7));
+        h.event(Event::PointerMoved(at));
+        h.event(button(at, true));
+        h.step();
+        h.event(button(at, false));
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().session.sel.is_collapsed(), "a click inside the selection collapses it");
+        assert_eq!(text(&h), "Alpha beta gamma");
     }
 
     /// #856: the left margin beside body text is Word's selection bar. A click selects the line,

@@ -360,6 +360,13 @@ pub struct TrackForm {
     /// Hex, empty = automatic.
     pub changed_lines_color: String,
     pub track_formatting: bool,
+    pub track_moves: bool,
+    pub moved_from_mark: String,
+    /// Hex, empty = green.
+    pub moved_from_color: String,
+    pub moved_to_mark: String,
+    /// Hex, empty = green.
+    pub moved_to_color: String,
 }
 
 impl TrackForm {
@@ -381,6 +388,11 @@ impl TrackForm {
             changed_lines: s("changedLines"),
             changed_lines_color: c("changedLinesColor"),
             track_formatting: b("trackFormatting"),
+            track_moves: b("trackMoves"),
+            moved_from_mark: s("movedFromMark"),
+            moved_from_color: c("movedFromColor"),
+            moved_to_mark: s("movedToMark"),
+            moved_to_color: c("movedToColor"),
         }
     }
 
@@ -400,6 +412,11 @@ impl TrackForm {
             "changedLines": self.changed_lines,
             "changedLinesColor": or(&self.changed_lines_color, "auto"),
             "trackFormatting": self.track_formatting,
+            "trackMoves": self.track_moves,
+            "movedFromMark": self.moved_from_mark,
+            "movedFromColor": or(&self.moved_from_color, "green"),
+            "movedToMark": self.moved_to_mark,
+            "movedToColor": or(&self.moved_to_color, "green"),
         })
     }
 }
@@ -508,6 +525,37 @@ pub fn track_options(app: &mut WordApp, ui: &mut Ui, f: &mut TrackForm) -> bool 
         );
         color(ui, &theme, &mut f.delete_color, "By author", None);
         ui.end_row();
+        ui.label(tl!("Moved from"));
+        choice(
+            ui,
+            "tco_mfrom",
+            &mut f.moved_from_mark,
+            &[
+                ("doubleStrikethrough", "Double Strikethrough"),
+                ("strikethrough", "Strikethrough"),
+                ("underline", "Underline"),
+                ("colorOnly", "Color only"),
+            ],
+        );
+        color(ui, &theme, &mut f.moved_from_color, "Green", Some(wordcraft_layout::display::MOVE_COLOR));
+        ui.end_row();
+        ui.label(tl!("Moved to"));
+        choice(
+            ui,
+            "tco_mto",
+            &mut f.moved_to_mark,
+            &[
+                ("doubleUnderline", "Double Underline"),
+                ("underline", "Underline"),
+                ("bold", "Bold"),
+                ("italic", "Italic"),
+                ("strikethrough", "Strikethrough"),
+                ("colorOnly", "Color only"),
+                ("none", "None"),
+            ],
+        );
+        color(ui, &theme, &mut f.moved_to_color, "Green", Some(wordcraft_layout::display::MOVE_COLOR));
+        ui.end_row();
         ui.label(tl!("Changed lines:"));
         choice(
             ui,
@@ -519,7 +567,10 @@ pub fn track_options(app: &mut WordApp, ui: &mut Ui, f: &mut TrackForm) -> bool 
         ui.end_row();
     });
     ui.add_space(4.0);
-    ui.checkbox(&mut f.track_formatting, tl!("Track formatting"));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut f.track_formatting, tl!("Track formatting"));
+        ui.checkbox(&mut f.track_moves, tl!("Track moves"));
+    });
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("review.trackingOptions", f.params()) {
         app.status(e);
@@ -574,15 +625,31 @@ mod tests {
         assert_eq!(a.run("review.trackingOptions", json!({})).unwrap(), json!({"pending": "trackChangesOptions"}));
         let Some(Dialog::TrackOptions { form }) = &mut a.dialog else { panic!("dialog") };
         assert_eq!((form.insert_mark.as_str(), form.balloons.as_str(), form.insert_color.as_str()), ("underline", "commentsAndFormatting", ""));
+        assert_eq!(
+            (
+                form.track_moves,
+                form.moved_from_mark.as_str(),
+                form.moved_from_color.as_str(),
+                form.moved_to_mark.as_str(),
+                form.moved_to_color.as_str()
+            ),
+            (true, "doubleStrikethrough", "", "doubleUnderline", "")
+        );
         form.insert_mark = "doubleUnderline".into();
         form.changed_lines = "right".into();
         form.changed_lines_color = "FF0000".into();
+        form.track_moves = false;
+        form.moved_from_color = "00AA00".into();
+        form.moved_to_mark = "bold".into();
         let params = form.params();
         a.dialog = None;
         a.run("review.trackingOptions", params).unwrap();
         let m = &a.session.prefs.markup;
         assert_eq!(m.insert_mark, wordcraft_layout::display::InsertMark::DoubleUnderline);
         assert_eq!(m.changed_lines_color, Some(wordcraft_doc::Rgb(0xFF, 0, 0)));
+        assert!(!m.track_moves);
+        assert_eq!(m.moved_from_color, Some(wordcraft_doc::Rgb(0, 0xAA, 0)));
+        assert_eq!(m.moved_to_mark, wordcraft_layout::display::InsertMark::Bold);
         // Saved and restored with the preferences.
         let saved = a.prefs();
         let mut b = app();

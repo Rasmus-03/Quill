@@ -375,6 +375,28 @@ impl<T> PropChange<T> {
     }
 }
 
+impl TableProps {
+    /// Just the formatting: without the tracked change.
+    pub fn formatting(&self) -> TableProps {
+        TableProps { fmt_change: None, ..self.clone() }
+    }
+}
+
+impl RowProps {
+    /// Just the formatting: without the tracked change.
+    pub fn formatting(&self) -> RowProps {
+        RowProps { fmt_change: None, ..self.clone() }
+    }
+}
+
+impl CellProps {
+    /// Just the formatting: without the tracked change and the cell's merges, which are the
+    /// table's structure and not formatting.
+    pub fn formatting(&self) -> CellProps {
+        CellProps { fmt_change: None, span: 1, vmerge: VMerge::None, ..self.clone() }
+    }
+}
+
 /// A tracked change of a paragraph's list numbering (`w:numberingChange`, kept for round trip):
 /// `original` is the number as it was shown before the change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

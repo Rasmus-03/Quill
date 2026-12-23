@@ -2,12 +2,28 @@
 //! selected text, using Maxima (the same CAS engine WordMat drives).
 //!
 //! Original implementation (MIT). No third-party add-in code is used or
-//! derived from: only Maxima's own documented batch interface plus the
+//! derived from: only Maxima's own documented batch interface, run through
+//! the session-owned [`crate::maxima::MaximaService`], plus the
 //! user's own optional runtime packages under ~/.local/share/mathcraft.
 
 use serde_json::{Value, json};
 
-pub(crate) use crate::math::normalize::normalize_unicode;
+use crate::math::ast::{Expr, RelationOp};
+use crate::math::codegen::{MaximaCommand, render_definition, to_maxima};
+use crate::math::error::MathError;
+#[cfg(test)]
+pub(crate) use crate::math::notation::split_idents;
+pub(crate) use crate::math::notation::{dots, dots_ctx};
+pub(crate) use crate::math::pipeline::split_top;
+use crate::math::pipeline::{parse_checked, parse_definition, parse_raw_checked, parse_school_checked};
+use crate::math::validate::check_history_text;
+#[cfg(test)]
+pub(crate) use crate::math::validate::check_maxima_safe_with;
+use crate::math::validate::validate_ast;
+#[cfg(test)]
+pub(crate) use crate::math::validate::{check_definition, check_maxima_safe};
+pub(crate) use crate::math::validate::{check_var_name, definition_name};
+use crate::maxima::MaximaError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaximaInstallation {
@@ -80,10 +96,6 @@ use crate::doc::para::{InlineObject, OBJ};
 use crate::doc::props::{CharProps, Rgb};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
-fn maxima_bin() -> &'static str {
-    "maxima"
-}
-
 /// True when Maxima is available for desktop calculations.
 pub fn maxima_available() -> bool {
     maxima_installation().available()
@@ -93,18 +105,6 @@ pub fn maxima_available() -> bool {
 /// access: engine commands must not touch fs directly). Set e.g.
 /// `MATHCRAFT_SOLVEREAL=$HOME/.local/share/mathcraft/packages/solvereal.mac`.
 /// When set, `math.isoler` loads it for real-domain solving, else plain solve().
-/// Real-domain solve with stock Maxima only (no extra files): solve,
-/// then keep the manifestly real answers. Matches SolveReal on the
-/// school set; `MATHCRAFT_SOLVEREAL` still wins when set.
-fn real_solve(eq: &str, var: &str) -> String {
-    if solvereal_path().is_some() {
-        return format!("solvereal({eq},{var})");
-    }
-    format!(
-        "block([_s: solve({eq},{var})], _s: if _s=[] then [] else sublist(_s, lambda([_e], freeof(%i, rhs(_e)))), sublist(_s, lambda([_e2], block([_c: errcatch(ev({eq},{var}=rhs(_e2)))], _c # [] and first(_c) # false))))"
-    )
-}
-
 fn solvereal_path() -> Option<String> {
     let raw = std::env::var("MATHCRAFT_SOLVEREAL").ok()?;
     if raw.trim().is_empty() {
@@ -122,839 +122,28 @@ fn solvereal_path() -> Option<String> {
     Some(path)
 }
 
-/// Run one Maxima batch; return the value printed after the "MC>>>" anchor.
-/// `linel:10000` keeps values on one line; everything before the anchor is
-/// echo noise. `defs` are session definitions, prepended before the command.
-/// Seconds before a Maxima call is killed (a hung CAS must never freeze
-/// the app; async progress + cancel is tracked follow-up work).
-const MAXIMA_TIMEOUT_S: u64 = 30;
-
-/// Largest stdout/stderr accepted from one Maxima call. Maxima prints the
-/// whole expression again, so this is far above any useful answer; a hostile
-/// expression that makes it flood output must not exhaust the app's memory.
-const MAXIMA_STDOUT_BYTES: usize = 8 * 1024 * 1024;
-const MAXIMA_STDERR_BYTES: usize = 1024 * 1024;
-/// How long a killed Maxima may keep its output pipes open before the
-/// drain threads are detached. A grandchild that inherited the pipes must
-/// not make the UI wait forever.
-const MAXIMA_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Batches up to this size are passed as `--batch-string`; larger ones are
-/// written to Maxima's standard input. Linux caps one argv element at
-/// 128 KiB (`MAX_ARG_STRLEN`) and Windows the whole command line at ~32 KiB,
-/// both far below [`MAX_MAXIMA_BATCH_BYTES`]; stdin has no such limit. The
-/// threshold stays well clear of Windows' limit even if argument escaping
-/// doubles it.
-const MAXIMA_ARGV_BATCH_BYTES: usize = 8 * 1024;
-
-/// Address-space cap (KiB) for Maxima on Unix: a careless or hostile
-/// expression (`2^2^40`) must hit a controlled allocation failure instead of
-/// taking the machine down before [`MAXIMA_TIMEOUT_S`] fires. Applied with
-/// `ulimit -v` from `sh`; `pre_exec`/setrlimit would need `unsafe`, which the
-/// workspace forbids. Generous for school calculations.
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-const MAXIMA_MEMORY_LIMIT_KIB: u64 = 2 * 1024 * 1024;
-
-/// Run one Maxima batch string, bounded by [`MAXIMA_TIMEOUT_S`] and
-/// [`MAXIMA_STDOUT_BYTES`]/[`MAXIMA_STDERR_BYTES`].
-/// Returns (stdout, stderr): stderr carries the Maxima error text a
-/// failed batch prints before silently continuing.
-/// Desktop only: the engine also compiles for web, where processes don't exist.
-fn run_maxima(batch_string: &str) -> Result<(String, String), String> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = batch_string;
-        return Err("Maxima needs the desktop app".to_string());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::io::Read;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::{Duration, Instant};
-
-        fn drain<R: Read>(pipe: Option<R>, cap: usize, overflow: &AtomicBool) -> Vec<u8> {
-            let mut v = Vec::new();
-            if let Some(p) = pipe {
-                // One byte past the cap tells us it was exceeded without
-                // reading the flood that follows.
-                let _ = p.take(cap as u64 + 1).read_to_end(&mut v);
-            }
-            if v.len() > cap {
-                overflow.store(true, Ordering::Relaxed);
-                v.truncate(cap);
-            }
-            v
-        }
-
-        /// Wait for a drain thread, but only for `grace`. If a process that
-        /// inherited the pipe is still alive, detach the thread instead of
-        /// blocking the caller forever.
-        fn join_bounded(handle: std::thread::JoinHandle<Vec<u8>>, grace: Duration) -> Vec<u8> {
-            let deadline = Instant::now() + grace;
-            while !handle.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if handle.is_finished() { handle.join().unwrap_or_default() } else { Vec::new() }
-        }
-
-        /// The Maxima process, with a memory cap on Unix. `sh` runs the
-        /// constant script with the binary as `$0` and every argument as
-        /// `$@`: no user text is ever interpreted by the shell, and a
-        /// platform without `ulimit -v` simply ignores the failure and runs.
-        fn maxima_command() -> std::process::Command {
-            #[cfg(unix)]
-            {
-                let mut c = std::process::Command::new("sh");
-                c.arg("-c").arg(format!("ulimit -v {MAXIMA_MEMORY_LIMIT_KIB} 2>/dev/null || true; exec \"$0\" \"$@\"")).arg(maxima_bin());
-                c
-            }
-            #[cfg(not(unix))]
-            {
-                std::process::Command::new(maxima_bin())
-            }
-        }
-
-        // Long batches bypass the command line entirely: E2BIG (Linux at
-        // 128 KiB per argv element, Windows at ~32 KiB total) would
-        // otherwise be mistaken for "Maxima is not installed".
-        let use_stdin = batch_string.len() > MAXIMA_ARGV_BATCH_BYTES;
-        let mut command = maxima_command();
-        command.arg("--very-quiet");
-        if !use_stdin {
-            command.arg(format!("--batch-string={batch_string}"));
-        }
-        let mut child = command
-            .stdin(if use_stdin { std::process::Stdio::piped() } else { std::process::Stdio::null() })
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start Maxima ({} missing? install it, e.g. `sudo pacman -S maxima`): {e}", maxima_bin()))?;
-        // Feed the batch on its own thread: the wait loop below must stay
-        // free to enforce the timeout even if Maxima never reads stdin.
-        if use_stdin {
-            let Some(mut stdin) = child.stdin.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Maxima fejlede".to_string());
-            };
-            let data = batch_string.to_owned();
-            std::thread::spawn(move || {
-                use std::io::Write;
-                let _ = stdin.write_all(data.as_bytes());
-                let _ = stdin.flush();
-            });
-        }
-        // Drain both pipes on threads so a flood of output can never
-        // deadlock the wait below (pipe buffer full while we only poll).
-        let overflow = Arc::new(AtomicBool::new(false));
-        let stderr = child.stderr.take();
-        let stdout = child.stdout.take();
-        let drain_err = std::thread::spawn({
-            let overflow = Arc::clone(&overflow);
-            move || drain(stderr, MAXIMA_STDERR_BYTES, &overflow)
-        });
-        let drain_out = std::thread::spawn({
-            let overflow = Arc::clone(&overflow);
-            move || drain(stdout, MAXIMA_STDOUT_BYTES, &overflow)
-        });
-        let deadline = Instant::now() + Duration::from_secs(MAXIMA_TIMEOUT_S);
-        let status = loop {
-            if overflow.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = join_bounded(drain_out, MAXIMA_DRAIN_GRACE);
-                let _ = join_bounded(drain_err, MAXIMA_DRAIN_GRACE);
-                return Err("Maxima produced too much output; simplify the expression".to_string());
-            }
-            match child.try_wait() {
-                Ok(Some(s)) => break s,
-                Ok(None) if Instant::now() > deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = join_bounded(drain_out, MAXIMA_DRAIN_GRACE);
-                    let _ = join_bounded(drain_err, MAXIMA_DRAIN_GRACE);
-                    return Err("Maxima did not answer within 30 seconds; simplify the expression".to_string());
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = join_bounded(drain_out, MAXIMA_DRAIN_GRACE);
-                    let _ = join_bounded(drain_err, MAXIMA_DRAIN_GRACE);
-                    return Err("Maxima fejlede".to_string());
-                }
-            }
-        };
-        let bytes = join_bounded(drain_out, MAXIMA_DRAIN_GRACE);
-        let err_bytes = join_bounded(drain_err, MAXIMA_DRAIN_GRACE);
-        if overflow.load(Ordering::Relaxed) {
-            return Err("Maxima produced too much output; simplify the expression".to_string());
-        }
-        if !status.success() {
-            // 127 is the shell's "command not found": with the Unix `sh`
-            // wrapper Maxima itself can no longer fail at spawn().
-            if status.code() == Some(127) {
-                return Err(format!("cannot start Maxima ({} missing? install it, e.g. `sudo pacman -S maxima`)", maxima_bin()));
-            }
-            return Err("Maxima fejlede".to_string());
-        }
-        Ok((String::from_utf8_lossy(&bytes).into_owned(), String::from_utf8_lossy(&err_bytes).into_owned()))
-    }
-}
-
-/// Longest expression accepted from a document. Maxima is started once per
-/// calculation; this bounds the parse work and the input size (a batch larger
-/// than [`MAXIMA_ARGV_BATCH_BYTES`] is fed over stdin, not argv).
-const MAX_MAXIMA_EXPR_BYTES: usize = 64 * 1024;
-/// Longest definition (a saved Def or `MATHCRAFT_DEFS` entry).
-const MAX_DEFINITION_BYTES: usize = 64 * 1024;
-/// Longest complete Maxima batch: prelude, all definitions and the command
-/// together. Checked before any process starts; large batches travel over
-/// stdin, so this cap does not depend on the operating system's argument
-/// limit.
-const MAX_MAXIMA_BATCH_BYTES: usize = 4 * 1024 * 1024;
-/// Limits for variable/function names written into Maxima code.
-const MAX_VAR_CHARS: usize = 64;
-const MAX_DEF_ARGS: usize = 32;
-
-/// Names that must never appear in document-derived Maxima, even as bare
-/// symbols. Function calls are additionally restricted by
-/// [`SAFE_MAXIMA_FUNCTIONS`], so a new dangerous function cannot slip through
-/// merely because it is missing here.
-const DENIED_MAXIMA_NAMES: &[&str] = &[
-    "alias",
-    "appendfile",
-    "apply",
-    "apply1",
-    "apply2",
-    "applyb1",
-    "applyb2",
-    "ascii",
-    "assume",
-    "atvalue",
-    "batch",
-    "batchload",
-    "buildq",
-    "catch",
-    "charlist",
-    "close",
-    "compfile",
-    "concat",
-    "declare",
-    "defrule",
-    "demo",
-    "describe",
-    "directory",
-    "display",
-    "eval",
-    "eval_string",
-    "example",
-    "exit",
-    "file_length",
-    "file_name",
-    "file_search",
-    "file_search_lisp",
-    "file_search_maxima",
-    "filename_merge",
-    "forget",
-    "fundef",
-    "funmake",
-    "functions",
-    "get",
-    "getenv",
-    "grind",
-    "infix",
-    "intchar",
-    "kill",
-    "lambda",
-    "let",
-    "letsimp",
-    "lisp",
-    "lispdisp",
-    "listfiles",
-    "load",
-    "loadfile",
-    "local",
-    "lreduce",
-    "macroexpand",
-    "map",
-    "maplist",
-    "matchdeclare",
-    "mfuncall",
-    "nary",
-    "nofix",
-    "opena",
-    "openr",
-    "openw",
-    "outermap",
-    "parse_string",
-    "pathname",
-    "postfix",
-    "prefix",
-    "print",
-    "printf",
-    "printfile",
-    "props",
-    "put",
-    "quit",
-    "read",
-    "readline",
-    "rem",
-    "remarray",
-    "remfunction",
-    "remvalue",
-    "reset",
-    "return",
-    "rreduce",
-    "run_testsuite",
-    "save",
-    "scanmap",
-    "sconcat",
-    "setup_autoload",
-    "simplode",
-    "string",
-    "stringout",
-    "system",
-    "tellsimp",
-    "tellsimpafter",
-    "to_lisp",
-    "transcompile",
-    "translate",
-    "tree_reduce",
-    "values",
-    "verbify",
-    "with_stdout",
-    "writefile",
-    "xreduce",
-];
-
-/// Maxima functions that may appear in document-derived expressions. This is
-/// deliberately an allowlist, not a blocklist: a function not listed here is
-/// rejected even if nobody has discovered yet that it can execute code. The
-/// list is school mathematics, calculus, linear algebra and common exact/numeric
-/// helpers; a user-defined function from `Definér` is allowed by name as well.
-const SAFE_MAXIMA_FUNCTIONS: &[&str] = &[
-    "abs",
-    "acos",
-    "acosh",
-    "acot",
-    "acoth",
-    "acsc",
-    "acsch",
-    "addrow",
-    "adjoin",
-    "airy_ai",
-    "airy_bi",
-    "append",
-    "arg",
-    "asec",
-    "asech",
-    "asin",
-    "asinh",
-    "assoc_legendre_p",
-    "atan",
-    "atan2",
-    "atanh",
-    "augcoefmatrix",
-    "bessel_i",
-    "bessel_j",
-    "bessel_k",
-    "bessel_y",
-    "beta",
-    "beta_incomplete",
-    "beta_incomplete_regularized",
-    "bfloat",
-    "binomial",
-    "cardinality",
-    "carg",
-    "ceiling",
-    "charpoly",
-    "chebyshev_t",
-    "chebyshev_u",
-    "coeff",
-    "coefmatrix",
-    "col",
-    "conjugate",
-    "cons",
-    "cos",
-    "cosh",
-    "cot",
-    "coth",
-    "csc",
-    "csch",
-    "delete",
-    "denom",
-    "desolve",
-    "determinant",
-    "diagmatrix",
-    "diff",
-    "disjoin",
-    "doublefactorial",
-    "eigenvalues",
-    "eigenvectors",
-    "elementp",
-    "eliminate",
-    "elliptic_e",
-    "elliptic_f",
-    "elliptic_k",
-    "elliptic_pi",
-    "endcons",
-    "entier",
-    "equal",
-    "erf",
-    "erfc",
-    "erfi",
-    "exp",
-    "expand",
-    "expandlog",
-    "expandwrt",
-    "expintegral_chi",
-    "expintegral_ci",
-    "expintegral_e",
-    "expintegral_e1",
-    "expintegral_ei",
-    "expintegral_li",
-    "expintegral_shi",
-    "expintegral_si",
-    "exponentialize",
-    "expt",
-    "factor",
-    "factorial",
-    "find_root",
-    "first",
-    "fix",
-    "flatten",
-    "float",
-    "floor",
-    "freeof",
-    "gamma",
-    "gamma_incomplete",
-    "gamma_incomplete_regularized",
-    "gcd",
-    "gen_laguerre",
-    "hankel_1",
-    "hankel_2",
-    "hermite",
-    "hipow",
-    "ic1",
-    "ic2",
-    "ident",
-    "identity",
-    "ilt",
-    "imagpart",
-    "integrate",
-    "intersection",
-    "invert",
-    "is",
-    "jacobi_cn",
-    "jacobi_dn",
-    "jacobi_p",
-    "jacobi_sn",
-    "laguerre",
-    "laplace",
-    "last",
-    "lcm",
-    "legendre_p",
-    "legendre_q",
-    "length",
-    "limit",
-    "linsolve",
-    "listp",
-    "ln",
-    "log",
-    "log_gamma",
-    "logcontract",
-    "makelist",
-    "mat_trace",
-    "matrix",
-    "matrix_size",
-    "max",
-    "maybe",
-    "min",
-    "minor",
-    "mod",
-    "multinomial_coeff",
-    "multthru",
-    "next_prime",
-    "not",
-    "num",
-    "numberp",
-    "ode2",
-    "op",
-    "part",
-    "partfrac",
-    "polarform",
-    "polylog",
-    "powerset",
-    "prev_prime",
-    "primep",
-    "product",
-    "quad_qag",
-    "quad_qagi",
-    "quad_qagp",
-    "quad_qags",
-    "quad_qawc",
-    "quad_qawo",
-    "quad_qaws",
-    "quotient",
-    "radcan",
-    "rank",
-    "ratexpand",
-    "rationalize",
-    "ratsimp",
-    "realpart",
-    "rectform",
-    "remainder",
-    "rest",
-    "reverse",
-    "rhs",
-    "round",
-    "row",
-    "rowop",
-    "rowswap",
-    "sec",
-    "sech",
-    "setdifference",
-    "sign",
-    "signum",
-    "sin",
-    "sinh",
-    "solve",
-    "solvereal",
-    "sort",
-    "spherical_bessel_j",
-    "spherical_bessel_y",
-    "spherical_hankel_1",
-    "spherical_hankel_2",
-    "sqrt",
-    "struve_h",
-    "struve_l",
-    "submatrix",
-    "subset",
-    "subst",
-    "substinpart",
-    "substpart",
-    "sum",
-    "tan",
-    "tanh",
-    "taylor",
-    "to_poly_solve",
-    "transpose",
-    "trigexpand",
-    "trigfactorize",
-    "trigrat",
-    "trigreduce",
-    "trigsimp",
-    "truncate",
-    "union",
-    "unique",
-    "zeromatrix",
-    "zeta",
-];
-
-/// Characters that can occur in a document-derived Maxima expression before
-/// the normalisation in [`dots`]. Everything else (quotes, `;`, `$`, `?`,
-/// backslash, `|`, `:`) is a Maxima string/quoting/statement/Lisp escape and
-/// is refused outright.
-fn maxima_source_char(c: char) -> bool {
-    if c.is_whitespace() {
-        return true;
-    }
-    if c.is_ascii() {
-        return c.is_ascii_alphanumeric()
-            || matches!(c, '_' | '%' | '.' | ',' | '+' | '-' | '*' | '/' | '^' | '=' | '<' | '>' | '#' | '!' | '(' | ')' | '[' | ']' | '{' | '}');
-    }
-    c.is_alphabetic()
-        || c.is_numeric()
-        || matches!(
-            c,
-            '\u{2212}' // −
-                | '\u{00d7}' // ×
-                | '\u{00f7}' // ÷
-                | '\u{22c5}' // ⋅
-                | '\u{00b7}' // ·
-                | '\u{03c0}' // π
-                | '\u{2264}' // ≤
-                | '\u{2265}' // ≥
-                | '\u{2260}' // ≠
-                | '\u{221a}' // √
-                | '\u{221b}' // ∛
-                | '\u{221c}' // ∜
-                | '\u{221e}' // ∞
-                | '\u{00b0}' // °
-                | '\u{00b1}' // ±
-                | '\u{2070}'..='\u{2079}' // superscript digits
-        )
-}
-
-/// A plain variable/function name: a letter or `_`, then letters, digits or `_`.
-fn valid_ident(name: &str) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_VAR_CHARS {
-        return None;
-    }
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if !(first.is_alphabetic() || first == '_') {
-        return None;
-    }
-    if !chars.all(|c| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
-    Some(name.to_string())
-}
-
-/// A variable name that is safe to interpolate into generated Maxima code.
-/// Unlike [`valid_ident`], this also refuses known process/file/Lisp names and
-/// the internal output variables.
-pub(crate) fn check_var_name(name: &str) -> Result<String, CmdError> {
-    let name = valid_ident(name).ok_or_else(|| err("Bad variable name: use letters, digits and _ (e.g. x or x_1)".to_string()))?;
-    let lower = name.to_ascii_lowercase();
-    if DENIED_MAXIMA_NAMES.contains(&lower.as_str()) || matches!(lower.as_str(), "linel" | "display2d" | "mc_res") {
-        return Err(err(format!("\"{name}\" is not allowed as a variable name")));
-    }
-    Ok(name)
-}
-
-fn maxima_function_allowed(lower: &str, original: &str, defined: &[String]) -> bool {
-    SAFE_MAXIMA_FUNCTIONS.contains(&lower) || defined.iter().any(|d| d == original)
-}
-
-/// Reject Maxima that reaches outside the calculation (files, processes,
-/// strings, Lisp, assignment and statements). This is the check for
-/// document-derived expressions; `math.maxima` remains the explicit raw
-/// escape hatch for experts.
-#[cfg(test)]
-pub(crate) fn check_maxima_safe(part: &str) -> Result<(), CmdError> {
-    check_maxima_safe_with(part, &[])
-}
-
-/// [`check_maxima_safe`] with the names of the user's defined functions, so a
-/// document may use `f(x)` after the user defined `f(x) := …`.
-pub(crate) fn check_maxima_safe_with(part: &str, defined: &[String]) -> Result<(), CmdError> {
-    if part.len() > MAX_MAXIMA_EXPR_BYTES {
-        return Err(err(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
-    }
-    let mut i = 0;
-    while i < part.len() {
-        let Some(c) = part[i..].chars().next() else { break };
-        if c.is_whitespace() {
-            i += c.len_utf8();
-            continue;
-        }
-        if !maxima_source_char(c) {
-            return Err(err(format!("\"{c}\" is not allowed in a calculation (use Maxima command for raw Maxima)")));
-        }
-        // Maxima removes block comments before tokenising, so `system/**/(…)`
-        // would otherwise hide the call from the function-name check.
-        if c == '/' && part[i + c.len_utf8()..].starts_with('*') {
-            return Err(err("Comments are not allowed in a calculation (use Maxima command for raw Maxima)".to_string()));
-        }
-        if c.is_alphabetic() || c == '_' {
-            let start = i;
-            i += c.len_utf8();
-            while i < part.len() {
-                let Some(n) = part[i..].chars().next() else { break };
-                if n.is_alphanumeric() || n == '_' {
-                    i += n.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            let name = &part[start..i];
-            let lower = name.to_ascii_lowercase();
-            if DENIED_MAXIMA_NAMES.contains(&lower.as_str()) {
-                return Err(err(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")));
-            }
-            let mut j = i;
-            while j < part.len() {
-                let Some(n) = part[j..].chars().next() else { break };
-                if n.is_whitespace() {
-                    j += n.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            if part[j..].starts_with('(') && !maxima_function_allowed(&lower, name, defined) {
-                return Err(err(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")));
-            }
-            continue;
-        }
-        i += c.len_utf8();
-    }
-    Ok(())
-}
-
-/// Validate a definition (`f(x) := x^2`, `c : 9.82`) and return its name.
-/// The left side is restricted to a plain name or a plain function head; the
-/// right side is checked with the same expression rules as document input.
-fn check_definition(stmt: &str, defined: &[String]) -> Result<String, CmdError> {
-    let stmt = stmt.trim().trim_end_matches(';').trim();
-    if stmt.is_empty() {
-        return Err(err("Empty definition".to_string()));
-    }
-    if stmt.len() > MAX_DEFINITION_BYTES {
-        return Err(err(format!("The definition is longer than {MAX_DEFINITION_BYTES} bytes")));
-    }
-    let (lhs, rhs) = if let Some(k) = stmt.find(":=") {
-        (&stmt[..k], &stmt[k + 2..])
-    } else if let Some(k) = stmt.find(':') {
-        (&stmt[..k], &stmt[k + 1..])
+/// Convert a failed unit conversion: Maxima rejecting the units is a unit
+/// error for the UI, while service failures keep their Maxima kind.
+fn unit_error(error: MaximaError) -> MathError {
+    if error.kind() == crate::maxima::MaximaErrorKind::Evaluation {
+        MathError::Unit(format!("Could not convert units: {}", error.message()))
     } else {
-        return Err(err("A definition needs := or :".to_string()));
-    };
-    let lhs = lhs.trim();
-    let name = if let Some(open) = lhs.find('(') {
-        if !lhs.ends_with(')') || lhs[open + 1..lhs.len() - 1].contains(['(', ')']) {
-            return Err(err("Bad definition name".to_string()));
-        }
-        let name = valid_ident(&lhs[..open]).ok_or_else(|| err("Bad definition name".to_string()))?;
-        let args = lhs[open + 1..lhs.len() - 1].trim();
-        if !args.is_empty() {
-            let parts = split_top(args);
-            if parts.len() > MAX_DEF_ARGS {
-                return Err(err(format!("A definition may take at most {MAX_DEF_ARGS} arguments")));
-            }
-            let mut seen = Vec::new();
-            for a in parts {
-                let a = valid_ident(&a).ok_or_else(|| err("Bad argument name in definition".to_string()))?;
-                if seen.contains(&a) {
-                    return Err(err(format!("Duplicate argument \"{a}\" in definition")));
-                }
-                seen.push(a);
-            }
-        }
-        name
-    } else {
-        valid_ident(lhs).ok_or_else(|| err("Bad definition name".to_string()))?
-    };
-    let lower = name.to_ascii_lowercase();
-    if DENIED_MAXIMA_NAMES.contains(&lower.as_str())
-        || SAFE_MAXIMA_FUNCTIONS.contains(&lower.as_str())
-        || matches!(lower.as_str(), "linel" | "display2d" | "mc_res")
-    {
-        return Err(err(format!("\"{name}\" is reserved and cannot be redefined")));
+        MathError::Maxima(error.with_context("Could not convert units"))
     }
-    if rhs.trim().is_empty() {
-        return Err(err("The definition has no right-hand side".to_string()));
-    }
-    let mut allowed = defined.to_vec();
-    if !allowed.iter().any(|n| n == &name) {
-        allowed.push(name.clone());
-    }
-    check_maxima_safe_with(rhs.trim(), &allowed)?;
-    Ok(name)
 }
 
-/// The name on the left of a stored definition (`f` in `f(x) := …`).
-fn definition_name(stmt: &str) -> Option<String> {
-    let stmt = stmt.trim();
-    let left = stmt.split_once(":=").map(|(l, _)| l).or_else(|| stmt.split_once(':').map(|(l, _)| l))?;
-    let name = left.split('(').next().unwrap_or("").trim();
-    valid_ident(name)
+/// Turn the last failed branch of a multi-command calculation into a
+/// structured error, preserving the Maxima kind under the command context.
+fn last_maxima_error(last_err: Option<MaximaError>, context: &str) -> CmdError {
+    match last_err {
+        Some(error) => MathError::Maxima(error.with_context(context)).into(),
+        None => MathError::internal(context).into(),
+    }
 }
 
-pub(crate) fn batch(prelude: &[String], defs: &[String], cmd: &str) -> Result<String, String> {
-    let mut b = String::new();
-    for p in prelude {
-        b.push_str(p.trim().trim_end_matches(';'));
-        b.push(';');
-    }
-    // Last: a loaded package (SolveReal) may reset these.
-    b.push_str("linel:10000;display2d:false;");
-    for d in defs {
-        let d = d.trim().trim_end_matches(';');
-        if !d.is_empty() {
-            b.push_str(d);
-            b.push(';');
-        }
-    }
-    b.push_str("MC_RES:(");
-    b.push_str(cmd.trim().trim_end_matches(';'));
-    b.push_str(");print(\"MC>>>\",MC_RES);");
-    if b.len() > MAX_MAXIMA_BATCH_BYTES {
-        return Err(format!("Maxima input is longer than {} bytes", MAX_MAXIMA_BATCH_BYTES));
-    }
-    let (out, stderr) = run_maxima(&b)?;
-    let full = join_output_lines(&out)?;
-    // A failed Maxima batch still reaches the print: MC_RES stays
-    // unbound and the anchor echoes the bare symbol. Never paint that
-    // as a green answer — error instead.
-    if full == "MC_RES" {
-        return Err(maxima_error(&stderr));
-    }
-    Ok(full)
-}
-
-/// Human-readable error for a failed Maxima batch, from stderr.
-fn maxima_error(stderr: &str) -> String {
-    let t = stderr.trim();
-    if t.is_empty() {
-        return "Maxima gave no result".to_string();
-    }
-    // Drop the trailing ECL debug hint line; keep the actual error text.
-    let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("-- an error")).collect();
-    format!("Maxima error: {}", lines.join("; "))
-}
-
-/// Reassemble one `MC>>>` value from wrapped output lines: join
-/// continuations until the brackets balance (the `print` return value is
-/// echoed again right after and must never be glued on). More than
-/// [`OUTPUT_LINE_LIMIT`] continuation lines is an explicit error, never
-/// a silently truncated answer.
-const OUTPUT_LINE_LIMIT: usize = 4000;
-
-fn join_output_lines(text: &str) -> Result<String, String> {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let start = lines.iter().position(|l| *l == "MC>>>" || l.starts_with("MC>>> ")).ok_or_else(|| "Maxima produced no result".to_string())?;
-    let mut full = lines[start].strip_prefix("MC>>>").unwrap_or("").trim().to_string();
-    for (i, l) in lines[start + 1..].iter().enumerate() {
-        if brackets_balanced(&full) && !full.is_empty() {
-            break;
-        }
-        if i >= OUTPUT_LINE_LIMIT {
-            return Err("Maxima output too large".to_string());
-        }
-        full.push_str(l.trim());
-    }
-    if full.is_empty() {
-        return Err("Maxima produced an empty result".to_string());
-    }
-    Ok(full)
-}
-
-/// Brackets outside `"strings"` are balanced and correctly nested
-/// (`([)]` is NOT balanced: a stack checks each closer against its opener).
-fn brackets_balanced(s: &str) -> bool {
-    let mut stack: Vec<char> = Vec::new();
-    let mut instr = false;
-    let mut prev = '\0';
-    let mut closed = false;
-    for c in s.chars() {
-        if instr {
-            if c == '"' && prev != '\\' {
-                instr = false;
-            }
-        } else if c == '"' {
-            instr = true;
-        } else if c == '(' || c == '[' || c == '{' {
-            stack.push(c);
-        } else if c == ')' || c == ']' || c == '}' {
-            let open = stack.pop();
-            let want = match c {
-                ')' => '(',
-                ']' => '[',
-                _ => '{',
-            };
-            if open != Some(want) {
-                return false;
-            }
-            closed = true;
-        }
-        prev = c;
-    }
-    !instr && stack.is_empty() && !s.is_empty() && (closed || !s.contains(['(', '[', '{']))
+/// Run one Maxima batch through the session's persistent service.
+pub(crate) fn batch(s: &Session, prelude: &[String], defs: &[String], cmd: &str) -> Result<String, MaximaError> {
+    s.maxima.batch(prelude, defs, cmd)
 }
 
 pub(crate) fn base_prelude() -> Vec<String> {
@@ -983,32 +172,6 @@ fn plain_prelude() -> Vec<String> {
 /// Prelude for statistics (descriptive package: mean, median, std...).
 fn stats_prelude() -> Vec<String> {
     vec!["display2d:false".to_string(), "ratprint:false".to_string(), "load(descriptive)".to_string()]
-}
-
-/// Split on top-level commas (ignoring those inside parens/brackets).
-pub(crate) fn split_top(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut cur = String::new();
-    for c in s.chars() {
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                cur.push(c);
-            }
-            ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
-                cur.push(c);
-            }
-            ',' if depth == 0 => {
-                out.push(cur.trim().to_string());
-                cur = String::new();
-            }
-            _ => cur.push(c),
-        }
-    }
-    out.push(cur.trim().to_string());
-    out.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
 /// Integral floats print as `8`; other decimals untouched.
@@ -1050,10 +213,6 @@ fn replace_selection(s: &mut Session, text: &str) -> CmdResult {
     sel_result(s)
 }
 
-pub(crate) fn err(msg: String) -> CmdError {
-    CmdError::Failed(msg)
-}
-
 /// Session definitions (Definér) plus MATHCRAFT_DEFS env seed
 /// (`;`-separated Maxima statements), prepended to every batch.
 ///
@@ -1061,12 +220,18 @@ pub(crate) fn err(msg: String) -> CmdError {
 /// preferences and `MATHCRAFT_DEFS` comes from the environment: a stale or
 /// hand-edited value must not become raw Maxima in every later calculation.
 /// Invalid entries are skipped with a log line rather than executed.
-pub(crate) fn defs(s: &Session) -> Vec<String> {
+/// Validated definitions for one command: rendered Maxima statements plus
+/// the base function names protected from identifier splitting.
+pub(crate) struct ValidatedDefinitions {
+    pub(crate) defs: Vec<String>,
+    pub(crate) names: Vec<String>,
+}
+
+pub(crate) fn validated_defs(s: &Session) -> ValidatedDefinitions {
     let seed = std::env::var("MATHCRAFT_DEFS").unwrap_or_default();
     let mut pending: Vec<(usize, String)> = seed
         .split(';')
-        .map(str::to_string)
-        .chain(s.math_defs.iter().cloned())
+        .chain(s.math_defs.iter().map(String::as_str))
         .enumerate()
         .filter_map(|(i, d)| {
             let d = d.trim().trim_end_matches(';').trim();
@@ -1083,12 +248,14 @@ pub(crate) fn defs(s: &Session) -> Vec<String> {
         let mut next = Vec::new();
         let mut progressed = false;
         for (i, d) in pending {
-            match check_definition(&d, &names) {
-                Ok(name) => {
+            match parse_definition(&d, &names) {
+                Ok(def) => {
+                    let name = def.name.clone();
+                    let rendered = render_definition(&def);
                     if !names.iter().any(|n| n == &name) {
                         names.push(name);
                     }
-                    accepted.push((i, d));
+                    accepted.push((i, rendered));
                     progressed = true;
                 }
                 Err(e) => next.push((i, d, e)),
@@ -1103,7 +270,14 @@ pub(crate) fn defs(s: &Session) -> Vec<String> {
         pending = next.into_iter().map(|(i, d, _)| (i, d)).collect();
     }
     accepted.sort_by_key(|(i, _)| *i);
-    accepted.into_iter().map(|(_, d)| d).collect()
+    let defs: Vec<String> = accepted.into_iter().map(|(_, d)| d).collect();
+    let names = defs.iter().filter_map(|d| definition_name(d)).collect();
+    ValidatedDefinitions { defs, names }
+}
+
+#[cfg(test)]
+pub(crate) fn defs(s: &Session) -> Vec<String> {
+    validated_defs(s).defs
 }
 
 /// WordMat-style variable choice: explicit {"var"} wins; else the single
@@ -1114,35 +288,34 @@ pub(crate) enum VarPick {
     Many(Vec<String>),
 }
 
-pub(crate) fn pick_var(s: &Session, v: &Value, eq: &str) -> Result<VarPick, CmdError> {
+pub(crate) fn pick_var(s: &Session, v: &Value, expr: &Expr) -> Result<VarPick, CmdError> {
     if let Some(var) = v.get("var").and_then(Value::as_str) {
         let var = var.trim();
         if !var.is_empty() {
             return Ok(VarPick::One(check_var_name(var)?));
         }
     }
-    let probe = expand_pm(eq).into_iter().next().unwrap_or_default();
-    // The probe is interpolated into `listofvars(...)` below, so it must be
-    // gated before the batch starts. All current callers validate the
-    // equation themselves, but the check happens *after* this call (and
-    // math.graf used to pass a display string no one had checked yet), so
-    // nothing unvalidated may reach Maxima from here. On failure fall
-    // through to the default: the caller's own validation then rejects the
-    // expression with the proper user-facing error.
-    if check_maxima_safe_with(&probe, &def_names(s)).is_err() {
+    // Nothing unvalidated may reach Maxima from here. Callers normally
+    // validate first; on failure fall through to the default so the caller's
+    // own validation can report the proper user-facing error.
+    let ValidatedDefinitions { defs: d, names: defined } = validated_defs(s);
+    if validate_ast(expr, &defined).is_err() {
         return Ok(VarPick::One("x".to_string()));
     }
-    if let Ok(r) = batch(&base_prelude(), &defs(s), &format!("listofvars({probe})")) {
-        let inner = r.trim().trim_start_matches('[').trim_end_matches(']');
-        // Only plain names are candidates. listofvars output is data from a
-        // process we started, but it still must not be pasted into generated
-        // code unchecked.
-        let vars: Vec<String> = inner.split(',').map(str::trim).filter(|w| !w.is_empty()).filter_map(|w| check_var_name(w).ok()).collect();
-        if let [one] = vars.as_slice() {
-            return Ok(VarPick::One(one.clone()));
-        }
-        if vars.len() > 1 {
-            return Ok(VarPick::Many(vars));
+    if let Some(probe) = expr.expand_plus_minus().ok().and_then(|mut branches| branches.drain(..).next()) {
+        let cmd = MaximaCommand::list_of_vars(probe);
+        if let Ok(r) = batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
+            let inner = r.trim().trim_start_matches('[').trim_end_matches(']');
+            // Only plain names are candidates. listofvars output is data from a
+            // process we started, but it still must not be pasted into generated
+            // code unchecked.
+            let vars: Vec<String> = inner.split(',').map(str::trim).filter(|w| !w.is_empty()).filter_map(|w| check_var_name(w).ok()).collect();
+            if let [one] = vars.as_slice() {
+                return Ok(VarPick::One(one.clone()));
+            }
+            if vars.len() > 1 {
+                return Ok(VarPick::Many(vars));
+            }
         }
     }
     Ok(VarPick::One("x".to_string()))
@@ -1209,7 +382,7 @@ pub(crate) fn math_input(s: &mut Session) -> Result<(String, Target), CmdError> 
         // else) operates on the equation, so it survives as OMML.
         if let Some((at, end)) = sole_equation(s) {
             strip_answer_in_eq(s, &at);
-            let para = s.doc.para_at(&at).ok_or_else(|| err("Place the cursor in an equation or select text first".to_string()))?;
+            let para = s.doc.para_at(&at).ok_or_else(|| MathError::input("Place the cursor in an equation or select text first"))?;
             let text = para.object_at(at.off).map(|o| o.plain_text().to_string()).unwrap_or_default();
             if !text.trim().is_empty() {
                 return Ok((strip_trailing_eq(&text), Target::Doc(Some((at, end)))));
@@ -1235,21 +408,21 @@ pub(crate) fn math_input(s: &mut Session) -> Result<(String, Target), CmdError> 
     if s.math.is_some() {
         s.run("equation.exit", &json!({"before": true}))?;
     }
-    let at = equation_at_caret(s).ok_or_else(|| err("Place the cursor in an equation or select text first".to_string()))?;
+    let at = equation_at_caret(s).ok_or_else(|| MathError::input("Place the cursor in an equation or select text first"))?;
     // Update semantics: drop a previous green answer (plus its " = ")
     // so re-running recomputes instead of stacking answers.
     strip_answer_in_eq(s, &at);
-    let para = s.doc.para_at(&at).ok_or_else(|| err("Place the cursor in an equation or select text first".to_string()))?;
+    let para = s.doc.para_at(&at).ok_or_else(|| MathError::input("Place the cursor in an equation or select text first"))?;
     match para.object_at(at.off) {
         Some(InlineObject::Equation { .. }) => {
             let text = para.object_at(at.off).map(|o| o.plain_text().to_string()).unwrap_or_default();
             if text.trim().is_empty() {
-                return Err(err("The equation is empty".to_string()));
+                return Err(MathError::input("The equation is empty").into());
             }
             let end = Pos { off: at.off + OBJ.len_utf8(), ..at.clone() };
             Ok((strip_trailing_eq(&text), Target::Doc(Some((at, end)))))
         }
-        _ => Err(err("Place the cursor in an equation or select text first".to_string())),
+        _ => Err(MathError::input("Place the cursor in an equation or select text first").into()),
     }
 }
 
@@ -1590,9 +763,9 @@ pub(crate) fn apply_result(s: &mut Session, target: Target, input: &str, result:
             // Replace the highlighted part inside the equation, still
             // editing; the green result lands where the highlight was.
             if !math_del_anchor(s) {
-                return Err(err("Lost the selection; select again".to_string()));
+                return Err(MathError::input("Lost the selection; select again").into());
             }
-            let m = s.math.clone().ok_or_else(|| err("Left the equation".to_string()))?;
+            let m = s.math.clone().ok_or_else(|| MathError::input("Left the equation"))?;
             let show = pretty_answer(result);
             let mut ans = parse_linear(&show);
             paint_green(&mut ans);
@@ -1650,13 +823,8 @@ pub(crate) fn apply_result(s: &mut Session, target: Target, input: &str, result:
 }
 /// True when the expression is an inequality (`<`, `>`, `#`),
 /// not an equation — WordMat solves those separately.
-fn is_inequality(expr: &str) -> bool {
-    let t = expr.replace("<=", "≤").replace(">=", "≥").replace("==", "≡");
-    t.contains('<') || t.contains('>') || t.contains('#')
-}
-
 /// Split "2,5 km/h" into ("2.5 km/h", "m/s")-style (qty, target); Danish decimal comma accepted.
-fn split_qty(input: &str) -> Result<(String, String), String> {
+fn split_qty(input: &str) -> Result<(String, String), MathError> {
     let t = input.trim().replace(',', ".");
     let b = t.as_bytes();
     let mut i = 0;
@@ -1682,7 +850,7 @@ fn split_qty(input: &str) -> Result<(String, String), String> {
         }
     }
     if !digits {
-        return Err("no number found; select e.g. \"5 km/h to m/s\"".to_string());
+        return Err(MathError::unit("no number found; select e.g. \"5 km/h to m/s\""));
     }
     let num: String = t[..i].chars().filter(|c| *c != ' ').collect();
     let rest = t[i..].trim();
@@ -1696,212 +864,38 @@ fn split_qty(input: &str) -> Result<(String, String), String> {
             }
         }
     }
-    Err("no unit found; select e.g. \"5 km/h to m/s\"".to_string())
+    Err(MathError::unit("no unit found; select e.g. \"5 km/h to m/s\""))
 }
 
 /// Convert units: `5 km/h to m/s` → `25/18 ` m/s`.
 fn enhed(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let expr = input.trim();
-    let (qty, unit_to) = match split_qty(expr) {
-        Ok(q) => q,
-        Err(e) => return Err(err(e)),
-    };
-    check_maxima_safe_with(&qty, &def_names(s))?;
-    check_maxima_safe_with(&unit_to, &def_names(s))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let (qty, unit_to) = split_qty(expr)?;
     let (n, u) = match qty.split_once(' ') {
         Some((n, u)) => (n, u),
-        None => return Err(err("no unit found".to_string())),
+        None => return Err(MathError::unit("no unit found").into()),
     };
+    let number = parse_checked(n, &allowed)?;
+    let unit = parse_checked(u, &allowed)?;
+    let target_unit = parse_checked(&unit_to, &allowed)?;
     let float = v.get("float").and_then(Value::as_bool).unwrap_or(false);
-    let base = format!("(({n} ` ({u})) `` ({unit_to}))");
-    let cmd = if float { format!("float({base})") } else { base };
-    match batch(&unit_prelude(), &defs(s), &cmd) {
+    let cmd = MaximaCommand::unit_convert(number, unit, target_unit, float);
+    match batch(s, &unit_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(err(format!("Could not convert units: {e}"))),
+        Err(e) => Err(unit_error(e).into()),
     }
-}
-
-/// Danish decimal commas are dots to Maxima, and the display `⋅`
-/// (typed live instead of `*`) computes as `*`; a comma inside one of our
-/// single-expression inputs is always a decimal separator.
-/// Implicit multiplication (`3x`, `2(x+1)`) gains an explicit `*`,
-/// WordMat-style — except inside known function names and `1e3` exponents.
-/// Unicode math (`− √ ² π × ÷ ≤ ≥ ≠`) becomes Maxima ASCII; `±` is kept
-/// for branch expansion (see expand_pm).
-pub(crate) fn dots(expr: &str) -> String {
-    dots_ctx(expr, &[])
-}
-
-/// Same, but user-defined names (functions, constants) are protected
-/// from splitting.
-pub(crate) fn dots_ctx(expr: &str, protected: &[String]) -> String {
-    // Danish decimal commas are dots to Maxima — but only at bracket
-    // depth 0. Inside brackets a comma separates arguments (`diff(y,x)`,
-    // `limit(f,x,0)`), so it stays.
-    let t = normalize_unicode(&expr.replace('\u{22c5}', "*"));
-    let mut out = String::with_capacity(t.len() + 4);
-    let mut depth = 0usize;
-    for c in t.chars() {
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                out.push(c);
-            }
-            ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
-                out.push(c);
-            }
-            ',' if depth == 0 => out.push('.'),
-            _ => out.push(c),
-        }
-    }
-    insert_mult(&out, protected)
-}
-
-/// Translate Unicode math to Maxima ASCII. `√(...)` keeps its parens,
-/// `√x` wraps one char, superscripts become `^n`.
-/// Split on the first `±` into plus/minus variants (WordMat shows both).
-fn expand_pm(input: &str) -> Vec<String> {
-    if let Some(k) = input.find('\u{00b1}') {
-        let (a, b) = input.split_at(k);
-        let b = &b['\u{00b1}'.len_utf8()..];
-        vec![format!("{a}+{b}"), format!("{a}-{b}")]
-    } else {
-        vec![input.to_string()]
-    }
-}
-
-/// Comma→dot only at bracket depth 0 (matrix/list separators inside
-/// stay separators; Danish decimals there need a dot — documented).
-/// Unicode/⋅ handling identical to dots().
-fn dots_shallow(expr: &str) -> String {
-    dots_ctx(expr, &[])
-}
-
-/// Split letter runs into single-letter factors (`ac` → `a*c`),
-/// school-math style. Protected words (functions, `pi`, user definitions)
-/// stay whole, including names with `_` or digits (`matrix_size`, `f_1`).
-/// Only for the solve path — elsewhere symbols are kept.
-fn split_idents(expr: &str, protected: &[String]) -> String {
-    let mut out = String::with_capacity(expr.len() + 4);
-    let mut i = 0;
-    let c: Vec<char> = expr.chars().collect();
-    while i < c.len() {
-        if c[i].is_ascii_alphabetic() {
-            // Check the whole identifier before splitting the leading letter
-            // run: allowlisted functions such as `matrix_size` and
-            // `to_poly_solve` contain `_`/digits, and user definitions may too.
-            let mut end = i;
-            while end < c.len() && (c[end].is_ascii_alphanumeric() || c[end] == '_') {
-                end += 1;
-            }
-            let ident: String = c[i..end].iter().collect();
-            if is_func(&ident) || protected.iter().any(|p| p == &ident) {
-                if ident == "pi" {
-                    out.push_str("%pi");
-                } else {
-                    out.push_str(&ident);
-                }
-                i = end;
-                continue;
-            }
-            let mut j = i;
-            while j < c.len() && c[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            let word: String = c[i..j].iter().collect();
-            if word.len() > 1 && !is_func(&word) && !protected.iter().any(|p| p == &word) {
-                if word == "pi" {
-                    out.push_str("%pi");
-                } else {
-                    out.push_str(&word.chars().map(|x| x.to_string()).collect::<Vec<_>>().join("*"));
-                }
-            } else if word == "pi" {
-                out.push_str("%pi");
-            } else {
-                out.push_str(&word);
-            }
-            i = j;
-        } else {
-            out.push(c[i]);
-            i += 1;
-        }
-    }
-    out
-}
-/// Known Maxima names that must stay whole: allowlisted functions, `pi`,
-/// and the legacy names below. Also used by [`insert_mult`].
-fn is_func(name: &str) -> bool {
-    // The allowlist is authoritative (and Maxima names are case-insensitive),
-    // so a newly allowlisted function cannot silently be split here again.
-    // The explicit names are not in that list: `pi` is a constant, while
-    // `ceil`/`nsolve` predate the allowlist and are kept for compatibility.
-    matches!(name, "ceil" | "nsolve" | "pi") || SAFE_MAXIMA_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name))
-}
-
-fn insert_mult(expr: &str, protected: &[String]) -> String {
-    let c: Vec<char> = expr.chars().collect();
-    let mut out = String::with_capacity(expr.len() + 4);
-    let mut i = 0;
-    while i < c.len() {
-        let ch = c[i];
-        out.push(ch);
-        if i + 1 < c.len() {
-            let nx = c[i + 1];
-            let digit_then = ch.is_ascii_digit() || ch == ')';
-            let letter_then_paren = ch.is_ascii_alphabetic() && nx == '(';
-            if digit_then && (nx.is_ascii_alphabetic() || nx == '(') && nx != 'e' && nx != 'E' {
-                // `1e3` exponents stay intact; `3x`, `2(x+1)` gain `*`.
-                // A digit run ending in e/E followed by digit/sign is an exponent.
-                let mut j = i;
-                while j > 0 && c[j - 1].is_ascii_digit() {
-                    j -= 1;
-                }
-                let head: String = c[j..=i].iter().collect();
-                let is_exp = (nx == 'e' || nx == 'E')
-                    && c.get(i + 2).is_some_and(|d| d.is_ascii_digit() || *d == '+' || *d == '-')
-                    && head.chars().all(|d| d.is_ascii_digit());
-                // `atan2(`/`ode2(`/a user's `f1(` end in a digit but are
-                // function calls, not a number times a parenthesised
-                // expression. `2(x+1)` still multiplies.
-                let named_call = nx == '(' && {
-                    let mut j = i;
-                    while j > 0 && (c[j - 1].is_ascii_alphanumeric() || c[j - 1] == '_') {
-                        j -= 1;
-                    }
-                    let ident: String = c[j..=i].iter().collect();
-                    is_func(&ident) || protected.iter().any(|p| p == &ident)
-                };
-                if !is_exp && !named_call {
-                    out.push('*');
-                }
-            } else if letter_then_paren {
-                // `sin(` and multi-letter names stay; a lone letter
-                // before `(` (and not user-defined) gains `*`. Scan the
-                // whole identifier, so `bessel_j(` is one name, not `j(`.
-                let mut j = i;
-                while j > 0 && (c[j - 1].is_ascii_alphanumeric() || c[j - 1] == '_') {
-                    j -= 1;
-                }
-                let name: String = c[j..=i].iter().collect();
-                if name.len() == 1 && !is_func(&name) && !protected.iter().any(|p| p == &name) {
-                    out.push('*');
-                }
-            }
-        }
-        i += 1;
-    }
-    out
 }
 
 fn unary(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    match batch(&base_prelude(), &defs(s), &format!("{maxima_fn}({expr})")) {
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let cmd = MaximaCommand::call(maxima_fn, vec![expr]);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(err(format!("Could not {what}: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not {what}"))).into()),
     }
 }
 
@@ -1909,101 +903,94 @@ fn unary(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
 /// data lists) — Danish decimals there need a dot.
 fn unary_shallow(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots_shallow(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    match batch(&base_prelude(), &defs(s), &format!("{maxima_fn}({expr})")) {
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let cmd = MaximaCommand::call(maxima_fn, vec![expr]);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(err(format!("Could not {what}: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not {what}"))).into()),
     }
 }
 
 /// WordMat-style simplify: run several methods, keep the shortest answer.
 fn simplify_best(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
     let pre = base_prelude();
-    let d = defs(s);
     let mut best: Option<String> = None;
+    let mut last_err: Option<MaximaError> = None;
     for f in ["ratsimp", "trigsimp", "radcan", "factor"] {
-        if let Ok(r) = batch(&pre, &d, &format!("{f}({expr})"))
-            && best.as_ref().is_none_or(|b: &String| r.len() < b.len())
-        {
-            best = Some(r);
+        let cmd = MaximaCommand::call(f, vec![expr.clone()]);
+        match batch(s, &pre, &d, &cmd.to_maxima()) {
+            Ok(r) => {
+                if best.as_ref().is_none_or(|b: &String| r.len() < b.len()) {
+                    best = Some(r);
+                }
+            }
+            Err(e) => last_err = Some(e),
         }
     }
     match best {
         Some(r) => apply_result(s, target, input.trim(), &r),
-        None => Err(err("Could not simplify".to_string())),
+        None => Err(match last_err {
+            Some(error) => MathError::Maxima(error.with_context("Could not simplify")).into(),
+            None => MathError::solve("Could not simplify").into(),
+        }),
     }
 }
 
 fn diff_int(s: &mut Session, v: &Value, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
     let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
-    let expr = dots(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    match batch(&base_prelude(), &defs(s), &format!("{maxima_fn}({expr},{var})")) {
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let cmd = MaximaCommand::call(maxima_fn, vec![expr, Expr::symbol(var)]);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(err(format!("Could not {what}: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not {what}"))).into()),
     }
 }
 
 /// Beregn: numeric value. `2+2` → `4`; `x^2=4` → floated solutions.
 fn beregn(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    // Validate the RAW text before the Danish rewrite below splits letter
-    // runs (`system` → `s*y*s*t*e*m`), so the transform can never hide a
-    // hostile function call from the checks.
-    let allowed = def_names(s);
-    check_maxima_safe_with(input.trim(), &allowed)?;
-    let expr = split_idents(&dots_ctx(input.trim(), &allowed), &allowed);
-    // Exact (default, WordMat Eksakt) evaluates as-is; decimal mode
-    // (WordMat Tal) wraps everything in float().
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(input.trim(), &allowed)?;
     let exact = !s.math_decimal;
+    let use_solvereal = solvereal_path().is_some();
     let mut cmds = Vec::new();
-    for e in expand_pm(&expr) {
-        check_maxima_safe_with(&e, &allowed)?;
-        let var = if e.contains('=') || is_inequality(&e) {
-            match pick_var(s, v, &e)? {
+    for branch in expr.expand_plus_minus()? {
+        let cmd = if branch.is_inequality() {
+            let var = match pick_var(s, v, &branch)? {
                 VarPick::One(var) => var,
                 VarPick::Many(vars) => return ask_var(s, "math.beregn", vars),
-            }
-        } else {
-            String::new()
-        };
-        let cmd = if is_inequality(&e) {
-            format!("POLY::{e}::{var}")
-        } else if e.contains('=') {
-            let inner = real_solve(&e, &var);
-            if exact { inner } else { format!("float({inner})") }
+            };
+            MaximaCommand::poly_solve(branch, var)
+        } else if branch.is_equation() {
+            let var = match pick_var(s, v, &branch)? {
+                VarPick::One(var) => var,
+                VarPick::Many(vars) => return ask_var(s, "math.beregn", vars),
+            };
+            MaximaCommand::real_solve(branch, var, use_solvereal, !exact)
         } else if exact {
-            e
+            MaximaCommand::eval(branch)
         } else {
-            format!("float({e})")
+            MaximaCommand::float(branch)
         };
         cmds.push(cmd);
     }
     let pre = base_prelude();
-    let d = defs(s);
     let mut out = Vec::new();
-    let mut last_err = String::new();
+    let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
-        let r = if let Some(rest) = c.strip_prefix("POLY::") {
-            match rest.rsplit_once("::") {
-                Some((e2, vv)) => poly_solve_raw(&pre, &d, e2, vv),
-                None => Err("bad inequality".to_string()),
-            }
-        } else {
-            batch(&pre, &d, c)
-        };
-        match r {
+        match run_prepared(s, &pre, &d, c) {
             Ok(r) => out.push(r),
-            Err(e) => last_err = e,
+            Err(e) => last_err = Some(e),
         }
     }
     if out.is_empty() {
-        return Err(err(format!("Could not calculate: {last_err}")));
+        return Err(last_maxima_error(last_err, "Could not calculate"));
     }
     apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
 }
@@ -2090,14 +1077,12 @@ fn quad_steps_text(input: &str, var: &str, a: &str, p: &str, q: &str, d2: &str, 
 fn trin(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
-    let allowed = def_names(s);
-    // Same gate as beregn: the rewrite must never hide hostile names.
-    check_maxima_safe_with(raw, &allowed)?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr_ast = parse_school_checked(raw, &allowed)?;
     if matches!(target, Target::Math) {
-        return Err(err("Show steps works on the equation in the document; leave the equation editor first".to_string()));
+        return Err(MathError::input("Show steps works on the equation in the document; leave the equation editor first").into());
     }
-    let expr = dots_ctx(raw, &allowed);
-    check_maxima_safe_with(&expr, &allowed)?;
+    let expr = to_maxima(&expr_ast);
     // Pure numbers: school-math steps entirely in Rust, no Maxima involved
     // (exact rationals, BODMAS order, common-denominator steps).
     if !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '%') {
@@ -2107,38 +1092,36 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
             Err(e) => return Err(e),
         }
     }
-    if is_inequality(&expr) || !expr.contains('=') {
-        return Err(err("Show steps takes one equation; use Calculate for expressions (and solve linear/quadratic equations)".to_string()));
+    if expr_ast.is_inequality() || !expr_ast.is_equation() {
+        return Err(MathError::input("Show steps takes one equation; use Calculate for expressions (and solve linear/quadratic equations)").into());
     }
-    let Some((lhs, rhs)) = expr.split_once('=') else {
-        return Err(err("Show steps takes one equation".to_string()));
+    let Expr::Relation { op: RelationOp::Eq, left, right } = &expr_ast else {
+        return Err(MathError::input("Show steps takes one equation").into());
     };
-    let var = match pick_var(s, v, &expr)? {
+    let var = match pick_var(s, v, &expr_ast)? {
         VarPick::One(v) => v,
         VarPick::Many(vars) => return ask_var(s, "math.trin", vars),
     };
     // One batch: a (raw), p,q (the divided school form), d = p²−4q — plus
     // the uncooked a/b/c for the linear branch. NONE = not solvable here.
-    let coef_cmd = format!(
-        "block([e: expand({lhs}) - ({rhs}), A, B, C], A: coeff(e, {var}, 2), B: coeff(e, {var}, 1), C: coeff(e, {var}, 0), if A=0 and B=0 then NONE else if A=0 then [0, B, C, NONE] else [A, B/A, C/A, (B/A)^2-4*(C/A)])"
-    );
-    let val = batch(&base_prelude(), &defs(s), &coef_cmd).map_err(err)?;
-    let inner = val.trim().strip_prefix('[').ok_or_else(|| err("unexpected coefficient form".to_string()))?;
-    let inner = inner.strip_suffix(']').ok_or_else(|| err("unexpected coefficient form".to_string()))?;
+    let coef_cmd = MaximaCommand::coefficient_block((**left).clone(), (**right).clone(), var.clone()).to_maxima();
+    let val = batch(s, &base_prelude(), &d, &coef_cmd).map_err(|e| MathError::Maxima(e.with_context("Could not show steps")))?;
+    let inner = val.trim().strip_prefix('[').ok_or_else(|| MathError::internal("unexpected coefficient form"))?;
+    let inner = inner.strip_suffix(']').ok_or_else(|| MathError::internal("unexpected coefficient form"))?;
     let parts = split_top(inner);
     if parts.len() != 4 || parts[0].trim() == "NONE" {
-        return Err(err("No linear or quadratic form in this variable; use Isolate".to_string()));
+        return Err(MathError::solve("No linear or quadratic form in this variable; use Isolate").into());
     }
     let (a, p, q, d2) = (parts[0].trim(), parts[1].trim(), parts[2].trim(), parts[3].trim());
     // The verified answer — steps must agree with it or not show.
-    let ans_raw = batch(&base_prelude(), &defs(s), &real_solve(&expr, &var)).map_err(err)?;
+    let ans_cmd = MaximaCommand::real_solve(expr_ast.clone(), var.clone(), solvereal_path().is_some(), false);
+    let ans_raw = batch(s, &base_prelude(), &d, &ans_cmd.to_maxima()).map_err(|e| MathError::Maxima(e.with_context("Could not solve")))?;
     if a == "0" {
-        // Linear: m = coefficient of {var}, constant moved to the other side.
         let m = p;
         let k = neg_coeff(q);
         let roots = answer_roots(&var, &ans_raw);
         let Some([root]) = roots.as_deref().map(AsRef::as_ref) else {
-            return Err(err("Real solve disagrees with the linear form; use Isolate".to_string()));
+            return Err(MathError::solve("Real solve disagrees with the linear form; use Isolate").into());
         };
         let answer = pretty_answer(root);
         let (steps, _last) = linear_steps_text(raw, &var, m, &k, &answer);
@@ -2146,7 +1129,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
     } else {
         let d_pos = !d2.starts_with('-');
         let d_zero = d2 == "0";
-        let roots = answer_roots(&var, &ans_raw).ok_or_else(|| err("unexpected solve form".to_string()))?;
+        let roots = answer_roots(&var, &ans_raw).ok_or_else(|| MathError::internal("unexpected solve form"))?;
         let expected = if d_zero {
             1
         } else if d_pos {
@@ -2155,7 +1138,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
             0
         };
         if roots.len() != expected {
-            return Err(err("Real solve disagrees with the discriminant; use Isolate".to_string()));
+            return Err(MathError::solve("Real solve disagrees with the discriminant; use Isolate").into());
         }
         let shown: Vec<String> = roots.iter().map(|r| pretty_answer(r)).collect();
         let answer = if shown.is_empty() { "no real solution".to_string() } else { shown.join(" eller ") };
@@ -2203,7 +1186,7 @@ fn apply_steps(s: &mut Session, steps: &str, answer: &str) -> CmdResult {
 /// Historik: ask the UI to show the session's past answers (newest first).
 fn historik(s: &mut Session, _: &Value) -> CmdResult {
     if s.math_history.is_empty() {
-        return Err(err("No previous result; Calculate something first".to_string()));
+        return Err(MathError::input("No previous result; Calculate something first").into());
     }
     let items: Vec<Value> = s.math_history.iter().take(12).map(|r| json!({ "text": r })).collect();
     s.ui_requests.push(json!({ "open": "mathHistoryPicker", "items": items }));
@@ -2216,9 +1199,9 @@ fn historik(s: &mut Session, _: &Value) -> CmdResult {
 fn historik_insat(s: &mut Session, v: &Value) -> CmdResult {
     let t = v.get("text").and_then(Value::as_str).unwrap_or("").trim();
     if t.is_empty() {
-        return Err(err("No history item chosen".to_string()));
+        return Err(MathError::input("No history item chosen").into());
     }
-    check_maxima_safe_with(t, &def_names(s))?;
+    check_history_text(t, &def_names(s))?;
     replace_selection(s, t)?;
     s.math_last = Some(t.to_string());
     s.status = "Inserted result".to_string();
@@ -2235,32 +1218,37 @@ fn historik_insat(s: &mut Session, v: &Value) -> CmdResult {
 ///   unchecked. This asymmetry is intentional and documented here and in
 ///   the command list below; revisit only with an explicit opt-in UI.
 fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     if let Some(c) = v.get("cmd").and_then(Value::as_str) {
         let cmd = c.trim();
         if cmd.is_empty() {
-            return Err(err("Empty Maxima command".to_string()));
+            return Err(MathError::input("Empty Maxima command").into());
         }
-        return match batch(&base_prelude(), &defs(s), cmd) {
+        let result = batch(s, &base_prelude(), &d, cmd);
+        // Raw Maxima is an expert escape hatch and may redefine or clear
+        // names; do not let it invalidate the service's cached prelude/defs.
+        s.maxima.reset();
+        return match result {
             Ok(r) => {
                 let r = r.trim().to_string();
                 replace_selection(s, &r)?;
                 s.math_last = Some(r);
                 sel_result(s)
             }
-            Err(e) => Err(err(format!("Maxima-fejl: {e}"))),
+            Err(e) => Err(MathError::Maxima(e.with_context("Maxima-fejl")).into()),
         };
     }
     let (input, target) = math_input(s)?;
-    // Raw command: no Danish/comma/mult rewriting, Maxima as-is — but the
-    // input is a DOCUMENT selection, and a received .docx can hide
-    // hostiles in an equation. Same rule as Beregn: never execute what
-    // the user did not explicitly type. (The {"cmd"} variant above is
-    // the explicit escape hatch and stays raw.)
-    let expr = input.trim().to_string();
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    match batch(&base_prelude(), &defs(s), &expr) {
+    // Document selection: parsed as raw Maxima syntax, validated, and
+    // rendered from the AST. It is not Danish/comma/mult rewritten, but it
+    // is never sent as unchecked text: a received .docx can hide hostiles
+    // in an equation. (The {"cmd"} variant above is the explicit unchecked
+    // escape hatch.)
+    let expr = parse_raw_checked(input.trim(), &allowed)?;
+    let cmd = MaximaCommand::eval(expr);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), r.trim()),
-        Err(e) => Err(err(format!("Maxima-fejl: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context("Maxima-fejl")).into()),
     }
 }
 
@@ -2292,7 +1280,7 @@ fn formler(s: &mut Session, _: &Value) -> CmdResult {
 fn formel(s: &mut Session, v: &Value) -> CmdResult {
     let t = v.get("template").and_then(Value::as_str).unwrap_or("").trim();
     if t.is_empty() {
-        return Err(err("Empty formula template".to_string()));
+        return Err(MathError::input("Empty formula template").into());
     }
     s.run("insert.equation", &json!({"linear": t}))
 }
@@ -2328,17 +1316,17 @@ fn gem(s: &mut Session, v: &Value) -> CmdResult {
     let (name, linear) = match (v.get("name").and_then(Value::as_str), found) {
         (Some(n), Some(l)) if !n.trim().is_empty() => (n.trim().to_string(), l),
         (Some(n), None) if !n.trim().is_empty() => {
-            return Err(err("No equation to save".to_string()));
+            return Err(MathError::input("No equation to save").into());
         }
         (_, Some(l)) => {
             let name: String = l.chars().take(28).collect();
             (name, l)
         }
-        _ => return Err(err("No equation to save".to_string())),
+        _ => return Err(MathError::input("No equation to save").into()),
     };
     let linear = linear.trim().to_string();
     if linear.is_empty() {
-        return Err(err("No equation to save".to_string()));
+        return Err(MathError::input("No equation to save").into());
     }
     if let Some(i) = s.prefs.saved_equations.iter().position(|e| e.linear == linear) {
         s.prefs.saved_equations.remove(i);
@@ -2352,7 +1340,7 @@ fn gem(s: &mut Session, v: &Value) -> CmdResult {
 fn forrige(s: &mut Session, _: &Value) -> CmdResult {
     let last = s.math_last.clone().unwrap_or_default();
     if last.trim().is_empty() {
-        return Err(err("No previous result yet".to_string()));
+        return Err(MathError::input("No previous result yet").into());
     }
     replace_selection(s, &last)?;
     let end = s.sel.focus.clone();
@@ -2384,93 +1372,79 @@ fn decimal(s: &mut Session, _: &Value) -> CmdResult {
 /// several variables open the variable picker (WordMat-style dialog).
 fn isoler(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    // Raw-text check first; see beregn (split_idents must not hide names).
-    let allowed = def_names(s);
-    check_maxima_safe_with(input.trim(), &allowed)?;
-    let expr = split_idents(&dots_ctx(input.trim(), &allowed), &allowed);
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(input.trim(), &allowed)?;
+    let use_solvereal = solvereal_path().is_some();
     let mut cmds = Vec::new();
     let mut varname = String::new();
-    for e in expand_pm(&expr) {
-        check_maxima_safe_with(&e, &allowed)?;
-        let eq = if e.contains('=') || is_inequality(&e) { e } else { format!("{e}=0") };
+    for branch in expr.expand_plus_minus()? {
+        let eq = branch.into_equation();
         let var = match pick_var(s, v, &eq)? {
             VarPick::One(var) => var,
             VarPick::Many(vars) => return ask_var(s, "math.isoler", vars),
         };
         varname = var.clone();
-        cmds.push(if is_inequality(&eq) { format!("POLY::{eq}::{var}") } else { real_solve(&eq, &var) });
+        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::real_solve(eq, var, use_solvereal, false) });
     }
     let pre = base_prelude();
-    let d = defs(s);
     let mut out = Vec::new();
-    let mut last_err = String::new();
+    let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
-        let r = if let Some(rest) = c.strip_prefix("POLY::") {
-            match rest.rsplit_once("::") {
-                Some((e2, vv)) => poly_solve_raw(&pre, &d, e2, vv),
-                None => Err("bad inequality".to_string()),
-            }
-        } else {
-            batch(&pre, &d, c)
-        };
-        match r {
+        match run_prepared(s, &pre, &d, c) {
             Ok(r) => out.push(r),
-            Err(e) => last_err = e,
+            Err(e) => last_err = Some(e),
         }
     }
+    let context = format!("Could not isolate {varname}");
     if out.is_empty() {
-        return Err(err(format!("Could not isolate {varname}: {last_err}")));
+        return Err(last_maxima_error(last_err, &context));
     }
     match apply_result(s, target, input.trim(), &out.join(" or ")) {
         Ok(r) => Ok(r),
-        Err(e) => Err(err(format!("Could not isolate {varname}: {e}"))),
+        Err(e) => Err(match e {
+            CmdError::Math(math) => CmdError::Math(math.with_context(&context)),
+            other => MathError::internal(format!("{context}: {other}")).into(),
+        }),
     }
 }
 
-/// Inequality solve shared by isoler/solve/solvenum.
-fn poly_solve_raw(pre: &[String], defs: &[String], eq: &str, var: &str) -> Result<String, String> {
-    let mut p = pre.to_vec();
-    p.push("load(to_poly_solve)".to_string());
-    batch(&p, defs, &format!("to_poly_solve([{eq}],[{var}])"))
+/// Run one typed command. Inequalities need the `to_poly_solve` package;
+/// all other commands use the caller's prelude unchanged.
+fn run_prepared(s: &Session, pre: &[String], defs: &[String], cmd: &MaximaCommand) -> Result<String, MaximaError> {
+    if matches!(cmd, MaximaCommand::PolySolve { .. }) {
+        let mut p = pre.to_vec();
+        p.push("load(to_poly_solve)".to_string());
+        batch(s, &p, defs, &cmd.to_maxima())
+    } else {
+        batch(s, pre, defs, &cmd.to_maxima())
+    }
 }
 
 /// Solve equation: plain Maxima solve (exact, complex domain).
 fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    // Raw-text check first; see beregn.
-    let allowed = def_names(s);
-    check_maxima_safe_with(input.trim(), &allowed)?;
-    let expr = split_idents(&dots_ctx(input.trim(), &allowed), &allowed);
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(input.trim(), &allowed)?;
     let mut cmds = Vec::new();
-    for e in expand_pm(&expr) {
-        check_maxima_safe_with(&e, &allowed)?;
-        let eq = if e.contains('=') || is_inequality(&e) { e } else { format!("{e}=0") };
+    for branch in expr.expand_plus_minus()? {
+        let eq = branch.into_equation();
         let var = match pick_var(s, v, &eq)? {
             VarPick::One(var) => var,
             VarPick::Many(vars) => return ask_var(s, "math.solve", vars),
         };
-        cmds.push(if is_inequality(&eq) { format!("POLY::{eq}::{var}") } else { format!("solve({eq},{var})") });
+        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::solve(eq, var) });
     }
     let pre = base_prelude();
-    let d = defs(s);
     let mut out = Vec::new();
-    let mut last_err = String::new();
+    let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
-        let r = if let Some(rest) = c.strip_prefix("POLY::") {
-            match rest.rsplit_once("::") {
-                Some((e2, vv)) => poly_solve_raw(&pre, &d, e2, vv),
-                None => Err("bad inequality".to_string()),
-            }
-        } else {
-            batch(&pre, &d, c)
-        };
-        match r {
+        match run_prepared(s, &pre, &d, c) {
             Ok(r) => out.push(r),
-            Err(e) => last_err = e,
+            Err(e) => last_err = Some(e),
         }
     }
     if out.is_empty() {
-        return Err(err(format!("Could not solve: {last_err}")));
+        return Err(last_maxima_error(last_err, "Could not solve"));
     }
     apply_result(s, target, input.trim(), &out.join(" or "))
 }
@@ -2478,46 +1452,29 @@ fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
 /// Solve numeric: nsolve when SolveReal is installed, else floated solve.
 fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    // Raw-text check first; see beregn.
-    let allowed = def_names(s);
-    check_maxima_safe_with(input.trim(), &allowed)?;
-    let expr = split_idents(&dots_ctx(input.trim(), &allowed), &allowed);
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(input.trim(), &allowed)?;
+    let use_solvereal = solvereal_path().is_some();
     let mut cmds = Vec::new();
-    for e in expand_pm(&expr) {
-        check_maxima_safe_with(&e, &allowed)?;
-        let eq = if e.contains('=') || is_inequality(&e) { e } else { format!("{e}=0") };
+    for branch in expr.expand_plus_minus()? {
+        let eq = branch.into_equation();
         let var = match pick_var(s, v, &eq)? {
             VarPick::One(var) => var,
             VarPick::Many(vars) => return ask_var(s, "math.solvenum", vars),
         };
-        cmds.push(if is_inequality(&eq) {
-            format!("POLY::{eq}::{var}")
-        } else if solvereal_path().is_some() {
-            format!("nsolve({eq},{var})")
-        } else {
-            format!("float(solve({eq},{var}))")
-        });
+        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::solve_numeric(eq, var, use_solvereal) });
     }
     let pre = base_prelude();
-    let d = defs(s);
     let mut out = Vec::new();
-    let mut last_err = String::new();
+    let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
-        let r = if let Some(rest) = c.strip_prefix("POLY::") {
-            match rest.rsplit_once("::") {
-                Some((e2, vv)) => poly_solve_raw(&pre, &d, e2, vv),
-                None => Err("bad inequality".to_string()),
-            }
-        } else {
-            batch(&pre, &d, c)
-        };
-        match r {
+        match run_prepared(s, &pre, &d, c) {
             Ok(r) => out.push(r),
-            Err(e) => last_err = e,
+            Err(e) => last_err = Some(e),
         }
     }
     if out.is_empty() {
-        return Err(err(format!("Could not solve numerically: {last_err}")));
+        return Err(last_maxima_error(last_err, "Could not solve numerically"));
     }
     apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
 }
@@ -2528,44 +1485,46 @@ fn ligningssystem(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
     if raw.is_empty() {
-        return Err(err("Select equations like \"x+y=3, 2x-y=0\" first".to_string()));
+        return Err(MathError::input("Select equations like \"x+y=3, 2x-y=0\" first").into());
     }
-    let allowed = def_names(s);
-    check_maxima_safe_with(raw, &allowed)?;
-    let eqs: Vec<String> = split_top(raw)
-        .into_iter()
-        .map(|e| {
-            let e = dots(&e);
-            if e.contains('=') || is_inequality(&e) { e } else { format!("{e}=0") }
-        })
-        .collect();
-    for e in &eqs {
-        check_maxima_safe_with(e, &allowed)?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let mut eqs = Vec::new();
+    for part in split_top(raw) {
+        let parsed = parse_checked(&part, &allowed)?;
+        eqs.push(parsed.into_equation());
     }
     if eqs.is_empty() {
-        return Err(err("Select equations like \"x+y=3, 2x-y=0\" first".to_string()));
+        return Err(MathError::input("Select equations like \"x+y=3, 2x-y=0\" first").into());
     }
     // All variables across the system. Only plain names are accepted: the
     // list is interpolated into `linsolve`.
     let mut vars: Vec<String> = Vec::new();
+    let mut last_err: Option<MaximaError> = None;
     for e in &eqs {
-        if let Ok(r) = batch(&base_prelude(), &defs(s), &format!("listofvars({e})")) {
-            for w in r.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(str::trim).filter(|w| !w.is_empty()) {
-                if let Ok(w) = check_var_name(w)
-                    && !vars.iter().any(|v| v == &w)
-                {
-                    vars.push(w);
+        let cmd = MaximaCommand::list_of_vars(e.clone());
+        match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
+            Ok(r) => {
+                for w in r.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                    if let Ok(w) = check_var_name(w)
+                        && !vars.iter().any(|v| v == &w)
+                    {
+                        vars.push(w);
+                    }
                 }
             }
+            Err(e) => last_err = Some(e),
         }
     }
     if vars.is_empty() {
-        return Err(err("No variables found".to_string()));
+        return Err(match last_err {
+            Some(error) => MathError::Maxima(error.with_context("Could not solve system")).into(),
+            None => MathError::input("No variables found").into(),
+        });
     }
-    let cmd = format!("linsolve([{}],[{}])", eqs.join(","), vars.join(","));
-    match batch(&base_prelude(), &defs(s), &cmd) {
+    let cmd = MaximaCommand::linear_solve(eqs, vars);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, raw, &r),
-        Err(e) => Err(err(format!("Could not solve system: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not solve system")).into()),
     }
 }
 
@@ -2573,22 +1532,23 @@ fn ligningssystem(s: &mut Session, _: &Value) -> CmdResult {
 fn graense(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
-    let allowed = def_names(s);
-    let p: Vec<String> = split_top(raw).into_iter().map(|x| dots(&x)).collect();
-    let e = p.first().cloned().unwrap_or_default();
-    check_maxima_safe_with(&e, &allowed)?;
-    if e.is_empty() {
-        return Err(err("Select e.g. \"sin(x)/x, x, 0\" first".to_string()));
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let p: Vec<String> = split_top(raw);
+    let e_raw = p.first().cloned().unwrap_or_default();
+    if e_raw.trim().is_empty() {
+        return Err(MathError::input("Select e.g. \"sin(x)/x, x, 0\" first").into());
     }
-    let v = check_var_name(&p.get(1).cloned().unwrap_or_else(|| "x".to_string()))?;
-    let pt = p.get(2).cloned().unwrap_or_else(|| "0".to_string());
-    if pt.trim().is_empty() {
-        return Err(err("The limit point is empty; select e.g. \"sin(x)/x, x, 0\"".to_string()));
+    let e = parse_checked(&e_raw, &allowed)?;
+    let v = check_var_name(&dots(&p.get(1).cloned().unwrap_or_else(|| "x".to_string())))?;
+    let pt_raw = p.get(2).cloned().unwrap_or_else(|| "0".to_string());
+    if pt_raw.trim().is_empty() {
+        return Err(MathError::input("The limit point is empty; select e.g. \"sin(x)/x, x, 0\"").into());
     }
-    check_maxima_safe_with(&pt, &allowed)?;
-    match batch(&base_prelude(), &defs(s), &format!("limit({e},{v},{pt})")) {
+    let pt = parse_checked(&pt_raw, &allowed)?;
+    let cmd = MaximaCommand::limit(e, v, pt);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, raw, &r),
-        Err(e) => Err(err(format!("Could not take limit: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not take limit")).into()),
     }
 }
 
@@ -2596,45 +1556,58 @@ fn graense(s: &mut Session, _: &Value) -> CmdResult {
 fn taylor(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
-    let allowed = def_names(s);
-    let p: Vec<String> = split_top(raw).into_iter().map(|x| dots(&x)).collect();
-    let e = p.first().cloned().unwrap_or_default();
-    check_maxima_safe_with(&e, &allowed)?;
-    if e.is_empty() {
-        return Err(err("Select e.g. \"exp(x), x, 0, 3\" first".to_string()));
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let p: Vec<String> = split_top(raw);
+    let e_raw = p.first().cloned().unwrap_or_default();
+    if e_raw.trim().is_empty() {
+        return Err(MathError::input("Select e.g. \"exp(x), x, 0, 3\" first").into());
     }
-    let v = check_var_name(&p.get(1).cloned().unwrap_or_else(|| "x".to_string()))?;
-    let pt = p.get(2).cloned().unwrap_or_else(|| "0".to_string());
-    if pt.trim().is_empty() {
-        return Err(err("The expansion point is empty; select e.g. \"exp(x), x, 0, 3\"".to_string()));
+    let e = parse_checked(&e_raw, &allowed)?;
+    let v = check_var_name(&dots(&p.get(1).cloned().unwrap_or_else(|| "x".to_string())))?;
+    let pt_raw = p.get(2).cloned().unwrap_or_else(|| "0".to_string());
+    if pt_raw.trim().is_empty() {
+        return Err(MathError::input("The expansion point is empty; select e.g. \"exp(x), x, 0, 3\"").into());
     }
-    check_maxima_safe_with(&pt, &allowed)?;
+    let pt = parse_checked(&pt_raw, &allowed)?;
     // The order is a plain non-negative integer; Maxima's taylor() would
     // otherwise accept arbitrary code in this argument.
     let n = p.get(3).cloned().unwrap_or_else(|| "6".to_string());
-    let order: usize = n.trim().parse().map_err(|_| err("Taylor order must be a whole number".to_string()))?;
+    let order: usize = n.trim().parse().map_err(|_| MathError::input("Taylor order must be a whole number"))?;
     if order > 1000 {
-        return Err(err("Taylor order must be at most 1000".to_string()));
+        return Err(MathError::limit("Taylor order must be at most 1000").into());
     }
-    match batch(&base_prelude(), &defs(s), &format!("taylor({e},{v},{pt},{order})")) {
+    let cmd = MaximaCommand::taylor(e, v, pt, order);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, raw, &r),
-        Err(e) => Err(err(format!("Could not expand: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not expand")).into()),
     }
 }
 
 /// Plain numeric list `[1, 2, 3]` → values; symbolic entries return None
 /// so Maxima handles them.
-fn plain_number_list(expr: &str) -> Option<Vec<f64>> {
-    let inner = expr.trim().strip_prefix('[')?.strip_suffix(']')?;
+fn plain_number_list(expr: &Expr) -> Option<Vec<f64>> {
+    let Expr::List(items) = expr else { return None };
+    if items.is_empty() {
+        return None;
+    }
     let mut values = Vec::new();
-    for part in inner.split(',') {
-        let value = part.trim().parse::<f64>().ok()?;
+    for item in items {
+        let text = number_text(item)?;
+        let value = text.parse::<f64>().ok()?;
         if !value.is_finite() {
             return None;
         }
         values.push(value);
     }
-    (!values.is_empty()).then_some(values)
+    Some(values)
+}
+
+fn number_text(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Number(text) => Some(text.clone()),
+        Expr::Unary { op: crate::math::ast::UnaryOp::Neg, expr } => number_text(expr).map(|t| format!("-{t}")),
+        _ => None,
+    }
 }
 
 fn format_stat_value(value: f64) -> String {
@@ -2648,13 +1621,13 @@ fn format_stat_value(value: f64) -> String {
 /// (no Maxima); symbolic input falls back to Maxima's descriptive package.
 fn stats_op(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots_shallow(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    if expr.is_empty() {
-        return Err(err("Select e.g. \"[1, 2, 3, 4]\" first".to_string()));
-    }
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
     if let Some(values) = plain_number_list(&expr) {
-        let stats = crate::cmd::statistics::descriptive(&values).map_err(|e| err(format!("Could not compute {what}: {e}")))?;
+        let stats = crate::cmd::statistics::descriptive(&values).map_err(|e| match e {
+            CmdError::Math(math) => math.with_context(format!("Could not compute {what}")),
+            other => MathError::solve(format!("Could not compute {what}: {other}")),
+        })?;
         let answer = match maxima_fn {
             "mean" => Some(stats.mean),
             "std" => Some(stats.std),
@@ -2664,26 +1637,27 @@ fn stats_op(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
             return apply_result(s, target, input.trim(), &format_stat_value(answer));
         }
     }
-    match batch(&stats_prelude(), &defs(s), &format!("{maxima_fn}({expr})")) {
+    let cmd = MaximaCommand::call(maxima_fn, vec![expr]);
+    match batch(s, &stats_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &trim_float_zeros(&r)),
-        Err(e) => Err(err(format!("Could not compute {what}: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not compute {what}"))).into()),
     }
 }
 
 /// Solve ODE via ode2: `diff(y,x)=y` → solution.
 fn solvede(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
-    if !expr.contains("diff(") {
-        return Err(err("Not a differential equation; markér f.eks. diff(y,x)=y".to_string()));
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    if !expr.contains_call("diff") {
+        return Err(MathError::input("Not a differential equation; markér f.eks. diff(y,x)=y").into());
     }
     let dep = check_var_name(v.get("dep").and_then(Value::as_str).unwrap_or("y"))?;
     let indep = check_var_name(v.get("indep").and_then(Value::as_str).unwrap_or("x"))?;
-    let quoted = expr.replacen("diff(", "'diff(", 1);
-    match batch(&plain_prelude(), &defs(s), &format!("ode2({quoted},{dep},{indep})")) {
+    let cmd = MaximaCommand::ode(expr, dep, indep);
+    match batch(s, &plain_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(err(format!("Could not solve ODE: {e}"))),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not solve ODE")).into()),
     }
 }
 
@@ -2696,7 +1670,7 @@ fn nyligning(s: &mut Session, _: &Value) -> CmdResult {
 /// identifier splitting. Uses the same validation as [`defs`], so a stale or
 /// hand-edited definition cannot bless a dangerous name.
 pub(crate) fn def_names(s: &Session) -> Vec<String> {
-    defs(s).iter().filter_map(|d| definition_name(d)).collect()
+    validated_defs(s).names
 }
 /// Left-hand side of a stored definition, whatever the assignment shape.
 fn def_lhs(d: &str) -> &str {
@@ -2718,14 +1692,14 @@ fn define(s: &mut Session, v: &Value) -> CmdResult {
         let sel = s.selected_text();
         let sel = sel.trim();
         if sel.is_empty() {
-            return Err(err("Select e.g. \"f(x) := x^2\" first".to_string()));
+            return Err(MathError::input("Select e.g. \"f(x) := x^2\" first").into());
         }
         let stmt = if sel.contains(":=") {
             sel.to_string()
         } else if let Some(k) = sel.find('=') {
             format!("{} := {}", sel[..k].trim(), sel[k + 1..].trim())
         } else {
-            return Err(err("Select e.g. \"f(x) := x^2\" first".to_string()));
+            return Err(MathError::input("Select e.g. \"f(x) := x^2\" first").into());
         };
         let name = stmt.split(":=").next().unwrap_or("").trim().to_string();
         (name, stmt)
@@ -2737,10 +1711,13 @@ fn define(s: &mut Session, v: &Value) -> CmdResult {
         stmt
     };
     // Validate before removing an existing definition: a rejected redefinition
-    // must leave the old one in place.
-    let checked = check_definition(&stmt, &def_names(s))?;
+    // must leave the old one in place. Store the code generated from the
+    // validated AST, never the raw input text.
+    let parsed = parse_definition(&stmt, &def_names(s))?;
+    let checked = parsed.name.clone();
+    let canonical = render_definition(&parsed);
     s.math_defs.retain(|d| definition_name(d).as_deref() != Some(checked.as_str()));
-    s.math_defs.push(stmt.clone());
+    s.math_defs.push(canonical);
     s.status = format!("Defined {name}");
     sel_result(s)
 }
@@ -2887,17 +1864,15 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn unary_tex(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
-    let expr = dots(input.trim());
-    check_maxima_safe_with(&expr, &def_names(s))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
     // tex() prints $$..$$ directly instead of returning it.
-    let mut b = String::from("linel:10000;display2d:false;");
-    b.push_str("tex(");
-    b.push_str(&expr);
-    b.push_str(");");
-    let (stdout, _stderr) = run_maxima(&b).map_err(err)?;
+    let cmd = MaximaCommand::tex(expr);
+    let stdout =
+        s.maxima.script(&base_prelude(), &d, &cmd.to_maxima()).map_err(|e| MathError::Maxima(e.with_context("Could not convert to LaTeX")))?;
     let tex: Vec<&str> = stdout.lines().map(str::trim).filter(|l| l.starts_with("$$")).collect();
     if tex.is_empty() {
-        return Err(err("Could not convert to LaTeX".to_string()));
+        return Err(MathError::internal("Could not convert to LaTeX").into());
     }
     apply_result(s, target, input.trim(), &tex.join("\n"))
 }
@@ -2906,6 +1881,8 @@ fn unary_tex(s: &mut Session, _: &Value) -> CmdResult {
 mod tests {
     use super::*;
     use crate::math::history::MATH_HISTORY_CAP;
+    #[cfg(unix)]
+    use crate::maxima::test_support::FakeMaxima;
     use serde_json::json;
     use wordcraft_doc::{Document, StoryRef};
 
@@ -2924,6 +1901,13 @@ mod tests {
     fn select_all(s: &mut Session, t: &str) {
         run(s, "text.insert", json!({"text": t, "raw": true}));
         run(s, "select.all", json!({}));
+    }
+
+    #[cfg(unix)]
+    fn fake_session(fake: &FakeMaxima, timeout: std::time::Duration) -> Session {
+        let mut session = s();
+        session.maxima = fake.service(timeout);
+        session
     }
 
     // Needs Maxima in PATH; slow (spawns Maxima), so ignored by default.
@@ -3209,7 +2193,7 @@ mod tests {
         let pwned = std::env::temp_dir().join(format!("wordcraft-maxima-pickvar-regression-{}", std::process::id()));
         let path = pwned.to_string_lossy();
         let s = s();
-        let eq = format!("x),system(\"touch {path}\"),(x");
+        let eq = Expr::call("system", vec![Expr::symbol(format!("touch {path}"))]);
         match pick_var(&s, &json!({}), &eq).unwrap() {
             VarPick::One(v) => assert_eq!(v, "x", "a hostile probe must fall back to the default"),
             VarPick::Many(v) => panic!("a hostile probe must not yield variables: {v:?}"),
@@ -3243,21 +2227,14 @@ mod tests {
         select_all(&mut s, "sin(x)/x, x), system(\"id\"), 0");
         let err = s.run("math.graense", &json!({})).unwrap_err();
         assert!(err.to_string().contains("not allowed") || err.to_string().contains("variable"), "{err}");
+        assert!(matches!(err.math_kind(), Some(crate::MathErrorKind::NotAllowed | crate::MathErrorKind::Input)), "{err}");
         select_all(&mut s, "exp(x), x, 0, 1+1");
         let err = s.run("math.taylor", &json!({})).unwrap_err();
         assert!(err.to_string().contains("whole number"), "{err}");
-    }
-
-    #[test]
-    fn join_reassembles_wrapped_values() {
-        assert_eq!(join_output_lines("MC>>> [x = 1]").unwrap(), "[x = 1]");
-        // Wrapped over two lines, echo after must not glue on.
-        assert_eq!(join_output_lines("MC>>> [[1,\n2]]\n[[1,2]]").unwrap(), "[[1,2]]");
-        assert!(join_output_lines("nothing here").is_err());
-        assert!(join_output_lines("MC>>>").is_err());
-        // Never-balanced output hits the explicit limit, not silent truncation.
-        let big = "MC>>> [[[[[\n".to_string() + &"x\n".repeat(5000);
-        assert_eq!(join_output_lines(&big).unwrap_err(), "Maxima output too large");
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Input), "{err}");
+        select_all(&mut s, "exp(x), x, 0, 1001");
+        let err = s.run("math.taylor", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Limit), "{err}");
     }
 
     #[test]
@@ -3315,9 +2292,177 @@ mod tests {
     #[test]
     fn batch_over_the_hard_limit_is_a_clear_error() {
         // Checked before any process starts, so this needs no Maxima.
-        let cmd = "1".repeat(MAX_MAXIMA_BATCH_BYTES);
-        let err = batch(&[], &[], &cmd).unwrap_err();
-        assert!(err.contains("longer than"), "{err}");
+        let cmd = "1".repeat(crate::maxima::MAX_MAXIMA_BATCH_BYTES);
+        let err = crate::maxima::MaximaService::new().batch(&[], &[], &cmd).unwrap_err();
+        assert_eq!(err.kind(), crate::MaximaErrorKind::InputTooLarge);
+        assert!(err.message().contains("longer than"), "{err}");
+    }
+
+    #[test]
+    fn math_errors_expose_structured_kinds() {
+        let mut s = s();
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Input), "{err}");
+        assert!(err.to_string().contains("Place the cursor"), "{err}");
+
+        select_all(&mut s, "2+");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Syntax), "{err}");
+        assert!(err.to_string().contains("Could not parse"), "{err}");
+
+        select_all(&mut s, "system(\"id\")");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::NotAllowed), "{err}");
+        assert!(err.to_string().contains("not allowed"), "{err}");
+
+        select_all(&mut s, "exp(x), x, 0, 1001");
+        let err = s.run("math.taylor", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Limit), "{err}");
+        assert!(err.to_string().contains("at most 1000"), "{err}");
+
+        select_all(&mut s, "5");
+        let err = s.run("math.enhed", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Unit), "{err}");
+        assert!(err.to_string().contains("no unit found"), "{err}");
+    }
+
+    #[test]
+    fn trin_step_limit_error_has_solve_kind() {
+        // Pure arithmetic steps run in Rust; an exponent too large to fold
+        // exactly is a Solve failure through the command, not a panic or a
+        // generic parse error.
+        let mut s = s();
+        select_all(&mut s, "2^41");
+        let err = s.run("math.trin", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Solve), "{err}");
+        assert!(err.to_string().contains("step this calculation exactly"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_coefficient_reply_has_internal_kind() {
+        let fake = FakeMaxima::new("cmd-internal");
+        let mut s = fake_session(&fake, std::time::Duration::from_secs(2));
+        select_all(&mut s, "x=1");
+        let err = s.run("math.trin", &json!({"var": "x"})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Internal), "{err}");
+        assert!(err.to_string().contains("unexpected coefficient form"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn math_command_timeout_has_maxima_timeout_kind() {
+        let fake = FakeMaxima::hanging("cmd-timeout");
+        let mut s = fake_session(&fake, std::time::Duration::from_millis(600));
+        select_all(&mut s, "2+2");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::Timeout)), "{err}");
+        assert!(err.to_string().contains("did not answer"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn math_command_cancellation_has_maxima_cancelled_kind() {
+        let fake = FakeMaxima::hanging("cmd-cancel");
+        let service = fake.service(std::time::Duration::from_secs(5));
+        let canceller = service.clone();
+        let mut s = s();
+        s.maxima = service;
+        select_all(&mut s, "2+2");
+        let handle = std::thread::spawn(move || s.run("math.beregn", &json!({})));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !fake.started_path().exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(fake.started_path().exists(), "the fake Maxima did not reach the blocking request");
+        canceller.cancel();
+        let err = handle.join().expect("worker thread").unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::Cancelled)), "{err}");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn math_command_output_flood_has_maxima_output_kind() {
+        let fake = FakeMaxima::flooding("cmd-flood");
+        let mut s = fake_session(&fake, std::time::Duration::from_secs(5));
+        select_all(&mut s, "2+2");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::OutputTooLarge)), "{err}");
+        assert!(err.to_string().contains("too much output"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn math_command_evaluation_failure_has_maxima_evaluation_kind() {
+        let fake = FakeMaxima::failing("cmd-eval");
+        let mut s = fake_session(&fake, std::time::Duration::from_secs(2));
+        select_all(&mut s, "2+2");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::Evaluation)), "{err}");
+        assert!(err.to_string().contains("Maxima gave no result"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn math_command_process_failure_has_maxima_process_kind() {
+        let fake = FakeMaxima::crashing("cmd-process");
+        let mut s = fake_session(&fake, std::time::Duration::from_secs(2));
+        select_all(&mut s, "2+2");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::Process)), "{err}");
+        assert!(err.to_string().contains("fake Maxima crashed"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn math_command_missing_maxima_has_not_available_kind() {
+        let mut s = s();
+        s.maxima = crate::maxima::MaximaService::with_executable("/nonexistent/wordcraft-math-command-test");
+        select_all(&mut s, "2+2");
+        let err = s.run("math.beregn", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::NotAvailable)), "{err}");
+        assert!(err.to_string().contains("cannot start Maxima"), "{err}");
+        assert!(err.to_string().contains("Could not calculate"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unit_conversion_evaluation_failure_has_unit_kind() {
+        let fake = FakeMaxima::failing("cmd-unit");
+        let mut s = fake_session(&fake, std::time::Duration::from_secs(2));
+        select_all(&mut s, "5 km to m");
+        let err = s.run("math.enhed", &json!({})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Unit), "{err}");
+        assert!(err.to_string().contains("Could not convert units"), "{err}");
+        assert!(err.to_string().contains("Maxima gave no result"), "{err}");
+    }
+
+    #[test]
+    fn unit_conversion_errors_map_to_unit_kind() {
+        let evaluation = unit_error(MaximaError::evaluation("Maxima error: bad unit"));
+        assert_eq!(evaluation.kind(), crate::MathErrorKind::Unit);
+        assert!(evaluation.to_string().contains("Could not convert units: Maxima error: bad unit"));
+
+        let timeout = unit_error(MaximaError::timeout("slow"));
+        assert_eq!(timeout.kind(), crate::MathErrorKind::Maxima(crate::MaximaErrorKind::Timeout));
+        assert!(timeout.to_string().contains("Could not convert units: slow"));
+    }
+
+    #[test]
+    fn maxima_wrapper_keeps_the_service_error_kind() {
+        // The size gate runs before any process starts, so this needs no Maxima.
+        let cmd = "1".repeat(crate::maxima::MAX_MAXIMA_BATCH_BYTES);
+        let mut s = s();
+        let err = s.run("math.maxima", &json!({"cmd": cmd})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::InputTooLarge)), "{err}");
+        assert!(err.to_string().contains("Maxima-fejl"), "{err}");
+        assert!(err.to_string().contains("longer than"), "{err}");
     }
 
     #[test]
@@ -3334,7 +2479,7 @@ mod tests {
         assert_eq!(d.len(), 2, "definitions must still validate");
         let total: usize = d.iter().map(|x| x.len() + 1).sum();
         assert!(total > 128 * 1024 - 200, "the test batch must cross the argv limit: {total} bytes");
-        let r = batch(&base_prelude(), &d, "zz_big_a(1)+zz_big_b(1)").unwrap();
+        let r = s.maxima.batch(&base_prelude(), &d, "zz_big_a(1)+zz_big_b(1)").unwrap();
         assert_eq!(r.trim(), "32762");
     }
 
@@ -3345,36 +2490,23 @@ mod tests {
         // ulimit -v must turn `2^2^40` into a quick, contained failure
         // instead of an OOM kill (or a 30 s hang) of the test machine.
         // Skip where the shell cannot cap the address space.
-        let capped =
-            std::process::Command::new("sh").args(["-c", &format!("ulimit -v {MAXIMA_MEMORY_LIMIT_KIB}")]).status().is_ok_and(|s| s.success());
+        let limit = crate::maxima::MAXIMA_MEMORY_LIMIT_KIB;
+        let capped = std::process::Command::new("sh").args(["-c", &format!("ulimit -v {limit}")]).status().is_ok_and(|s| s.success());
         if !capped {
             eprintln!("skipping: this shell has no working `ulimit -v`");
             return;
         }
         let started = std::time::Instant::now();
-        let err = batch(&base_prelude(), &[], "2^2^40").unwrap_err();
+        let err = crate::maxima::MaximaService::new().batch(&base_prelude(), &[], "2^2^40").unwrap_err();
         let took = started.elapsed();
         // The 30 s timeout is only the fallback: a capped Maxima gives up
         // much earlier. ECL prints the memory error on stdout, so it can
         // surface as "Maxima gave no result" rather than an error line.
         assert!(took < std::time::Duration::from_secs(29), "took {took:?}: {err}");
-        assert!(err.to_lowercase().contains("memory") || err.contains("Maxima error") || err.contains("gave no result"), "{err}");
-    }
-
-    #[test]
-    fn brackets_reject_mismatched_types() {
-        assert!(brackets_balanced("[x = 1]"));
-        assert!(brackets_balanced("42"));
-        assert!(!brackets_balanced("([)]"));
-        assert!(!brackets_balanced("[[1,2]"));
-        assert!(!brackets_balanced(""));
-    }
-
-    #[test]
-    fn brackets_balance_outside_strings() {
-        assert!(brackets_balanced("[x = 1]"));
-        assert!(!brackets_balanced("[[1,2]"));
-        assert!(brackets_balanced("[\"a[b\"]"));
+        assert!(
+            err.message().to_lowercase().contains("memory") || err.message().contains("Maxima error") || err.message().contains("gave no result"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -3397,24 +2529,26 @@ mod tests {
     }
 
     #[test]
-    fn normalize_covers_calc_chars() {
-        assert_eq!(normalize_unicode("−"), "-");
-        assert_eq!(normalize_unicode("a×b÷c"), "a*b/c");
-        assert_eq!(normalize_unicode("π"), "%pi");
-        assert_eq!(normalize_unicode("a≤b≥c"), "a<=b>=c");
-        assert_eq!(normalize_unicode("a≠b"), "a#b");
-        assert_eq!(normalize_unicode("√9"), "sqrt(9)");
-        assert_eq!(normalize_unicode("√(x+1)"), "sqrt(x+1)");
-        assert_eq!(normalize_unicode("∛8"), "(8)^(1/3)");
-        assert_eq!(normalize_unicode("∜(x+1)"), "((x+1))^(1/4)");
-        assert_eq!(normalize_unicode("x²"), "x^2");
-        assert_eq!(normalize_unicode("90°"), "(90*%pi/180)");
-        assert_eq!(normalize_unicode("90 °"), "(90*%pi/180)");
-        assert_eq!(normalize_unicode("x²³"), "x^23");
-        assert_eq!(normalize_unicode("√2.5"), "sqrt(2.5)");
-        assert_eq!(normalize_unicode("∛2.5"), "(2.5)^(1/3)");
-        assert_eq!(normalize_unicode("∞"), "inf");
-        assert_eq!(normalize_unicode("2+2"), "2+2");
+    fn calc_chars_parse_directly_from_unicode() {
+        let maxima = |source: &str| to_maxima(&parse_raw_checked(source, &[]).expect(source));
+        assert_eq!(maxima("a−b"), "a - b");
+        assert_eq!(maxima("a×b÷c"), "a*b/c");
+        assert_eq!(maxima("π"), "%pi");
+        assert_eq!(maxima("a≤b"), "a <= b");
+        assert_eq!(maxima("a≥b"), "a >= b");
+        assert_eq!(maxima("a≠b"), "a # b");
+        assert_eq!(maxima("√9"), "sqrt(9)");
+        assert_eq!(maxima("√(x+1)"), "sqrt(x + 1)");
+        assert_eq!(maxima("∛8"), "8^(1/3)");
+        assert_eq!(maxima("∜(x+1)"), "(x + 1)^(1/4)");
+        assert_eq!(maxima("x²"), "x^2");
+        assert_eq!(maxima("90°"), "90*%pi/180");
+        assert_eq!(maxima("90 °"), "90*%pi/180");
+        assert_eq!(maxima("x²³"), "x^23");
+        assert_eq!(maxima("√2.5"), "sqrt(2.5)");
+        assert_eq!(maxima("∛2.5"), "2.5^(1/3)");
+        assert_eq!(maxima("∞"), "inf");
+        assert_eq!(maxima("2+2"), "2 + 2");
     }
 
     #[test]

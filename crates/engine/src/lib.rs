@@ -15,11 +15,14 @@ mod io_ext;
 pub mod keymap;
 mod math;
 pub mod math_gallery;
+pub mod maxima;
 pub mod print;
 pub mod ribbon;
 pub mod sample;
 mod session;
 pub mod speech;
+#[cfg(test)]
+mod tests_maxima_worker;
 pub mod vault;
 
 use std::collections::HashMap;
@@ -28,6 +31,8 @@ use serde_json::Value;
 
 pub use io::Password;
 pub use keymap::KeyMap;
+pub use math::error::{MathError, MathErrorKind};
+pub use maxima::{MaximaError, MaximaErrorKind, MaximaService};
 pub use ribbon::RibbonLayout;
 pub use session::{
     CellRange, ColumnBlock, EditSnapshot, FindState, MathEdit, Prefs, Selection, Session, UNDO_LIST_MAX, ViewState, blank_document, set_system_locale,
@@ -48,6 +53,35 @@ pub enum CmdError {
     Disabled(String),
     #[error("{0}")]
     Failed(String),
+    #[error("{0}")]
+    Math(MathError),
+}
+
+impl CmdError {
+    /// Structured math details when this error came from the math engine.
+    pub fn math(&self) -> Option<&MathError> {
+        match self {
+            CmdError::Math(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Category of a math error without matching the message text.
+    pub fn math_kind(&self) -> Option<MathErrorKind> {
+        self.math().map(MathError::kind)
+    }
+}
+
+impl From<MathError> for CmdError {
+    fn from(error: MathError) -> Self {
+        CmdError::Math(error)
+    }
+}
+
+impl From<MaximaError> for CmdError {
+    fn from(error: MaximaError) -> Self {
+        CmdError::Math(MathError::Maxima(error))
+    }
 }
 
 impl From<wordcraft_doc::DocError> for CmdError {

@@ -1,6 +1,6 @@
 # Localization parity with Microsoft Word
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (Quill naming and current status refresh: 19 picker languages, 18 catalogs, 4 proofing languages verified unchanged; pending-language PR count refreshed to the current tracker; previously minor: the interface-language counts and the six copied catalogs now match the code; previously minor: Thai grammar checks for repeated adjacent words and spaces before punctuation; previously trivial: Turkish interface catalog completed, 2,325 entries, #774; previously minor: Hungarian interface added; previously trivial: sorting and table numbers follow the text's language, #836, #837; previously minor: Polish interface; Polish proofing — spelling, grammar, hyphenation — and a proofing language per run; previously minor: Turkish interface added; previously major: first version; catalogs measured from `crates/ui-egui/src/i18n`, Word's languages from its bundle listing) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (gap #5 closed: Track Changes Options adds Green and Track moves, and the Move by Dragging command, translated in all 18 catalogs; previously minor: Quill naming and current status refresh: 19 picker languages, 18 catalogs, 4 proofing languages verified unchanged; pending-language PR count refreshed to the current tracker; previously minor: the interface-language counts and the six copied catalogs now match the code; previously minor: Thai grammar checks for repeated adjacent words and spaces before punctuation; previously trivial: Turkish interface catalog completed, 2,325 entries, #774; previously minor: Hungarian interface added; previously trivial: sorting and table numbers follow the text's language, #836, #837; previously minor: Polish interface; Polish proofing — spelling, grammar, hyphenation — and a proofing language per run; previously minor: Turkish interface added; previously major: first version; catalogs measured from `crates/ui-egui/src/i18n`, Word's languages from its bundle listing) · **Target:** Microsoft Word (Microsoft 365) for Mac 16.113.4
 
 Interface languages, script support and proofing per language. How translation works (catalog
 format, adding a language, clean-room rule): `crates/ui-egui/src/i18n/mod.rs`.
@@ -29,11 +29,11 @@ native-speaker review (human).
   English until someone translates them. Two tests hold that line:
   `no_catalog_is_a_copy_of_another` (a catalog that repeats another) and
   `every_catalog_covers_and_translates_the_reference_keys` (a key missing or translated to nothing).
-- Measured by `the_parity_document_counts_match_the_catalogs`: registry **19**, catalog files **18**, copy groups **0**, entries per catalog **2,111–2,519**.
-  Catalogs have 2,111–2,519 entries each; Polish has every key of every other catalog, including the built-in style names and the equation gallery, except the citation style names only Hungarian and Bulgarian translate so far (a test checks it). A test (`every_tab_and_command_is_translated`) enforces that every ribbon tab, command label and ribbon location is translated in every catalog.
+- Measured by `the_parity_document_counts_match_the_catalogs`: registry **19**, catalog files **18**, copy groups **0**, entries per catalog **2,114–2,522**.
+  Catalogs have 2,114–2,522 entries each; Polish has every key of every other catalog, including the built-in style names and the equation gallery, except the citation style names only Hungarian and Bulgarian translate so far (a test checks it). A test (`every_tab_and_command_is_translated`) enforces that every ribbon tab, command label and ribbon location is translated in every catalog.
   `pl`, `pl-PL` and `pl_PL.UTF-8` system locales pick Polish automatically.
-- Of the 675 English strings a scan extracts from `tl!(…)` calls and command labels/locations, each
-  catalog covers **661 (98%)**. Some newer dialog and pane strings (Equation tab tooltips, Zotero,
+- Of the 678 English strings a scan extracts from `tl!(…)` calls and command labels/locations, each
+  catalog covers **664 (98%)**. Some newer dialog and pane strings (Equation tab tooltips, Zotero,
   Read Aloud, Backstage greetings) aren't wrapped in `tl!` yet, so they show in English in every
   language: the true share of visible strings is **~93–95%** (estimated).
 - Not yet shipped: Norwegian Bokmål, Nynorsk and Hebrew (RTL); no pending language PRs on 2026-12-22 (0 open issues, 1 open PR: #3, Quill 1.2).
@@ -167,6 +167,7 @@ Quill keeps 2,54 cm).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | trivial | Gap #5: Track Changes Options adds Green and Track moves, and the Move by Dragging command label (#5), all translated in the 18 catalogs; catalog entries now 2,114–2,522 |
 | 2026-12-22 | minor | Quill naming, pending-language status refreshed, and interface/proofing counts re-verified (19 picker languages, 18 catalogs, 4 proofing languages); estimates unchanged |
 | 2026-11-25 | minor | `pt-PT` is deleted and unregistered like the five copies before it: its catalog was the `pt-br` text (2,104 of 2,104 entries identical), so the picker offered Brazilian Portuguese under a second name. `pt-PT` locales read English until European Portuguese is written, and `no_catalog_is_a_copy_of_another` needs no exception |
 | 2026-11-25 | minor | `ar`, `hi`, `id`, `ko` and `vi` are deleted and unregistered, so those locales fall back to English instead of showing a Chinese interface; the per-language coverage and font tests `a889a05` deleted are restored, with `no_catalog_is_a_copy_of_another` and one coverage test that now checks both directions |

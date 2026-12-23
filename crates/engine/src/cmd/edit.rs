@@ -63,6 +63,9 @@ pub fn specs() -> Vec<CommandSpec> {
         .key("Mod+Y / Mod+Shift+Z")
         .pure(),
         CommandSpec::new("edit.cut", "Cut", "Home › Clipboard", cut).key("Mod+X").when(has_sel_or_math),
+        CommandSpec::new("edit.dragMove", "Move by Dragging", "Home › Clipboard", drag_move)
+            .params(r#"{"to": Pos (the drop point)}"#)
+            .when(has_sel_or_math),
         CommandSpec::new("edit.copy", "Copy", "Home › Clipboard", copy).key("Mod+C").pure(),
         CommandSpec::new("edit.paste", "Paste", "Home › Clipboard", paste).key("Mod+V").params(r#"{"text"?: string, "html"?: string, "rtf"?: string}"#),
         CommandSpec::new("edit.pasteText", "Paste: Keep Text Only", "Home › Clipboard › Paste", paste_text)
@@ -196,6 +199,83 @@ fn cut(s: &mut Session, v: &Value) -> CmdResult {
     }
     super::controls::restore_placeholder(s)?;
     Ok(r)
+}
+
+/// Drag selected text to `to`: delete at the source and insert at the drop point in one step.
+/// Track Changes records a move when Track moves is on and the text is move-sized, else a
+/// tracked deletion and insertion. The clipboard and any cut waiting to be pasted are kept.
+fn drag_move(s: &mut Session, v: &Value) -> CmdResult {
+    let to_val = v.get("to").cloned().ok_or_else(|| CmdError::Params("`to` (a drop position) is required".into()))?;
+    let to: Pos = serde_json::from_value(to_val).map_err(|_| CmdError::Params("`to` must be a document position".into()))?;
+    let (a, b) = s.sel.ordered();
+    if a == b {
+        return Err(CmdError::Failed("nothing is selected".into()));
+    }
+    if a.story != b.story {
+        return Err(CmdError::Failed("a drag moves text within one story".into()));
+    }
+    // Dropped on itself: nothing changes.
+    if to.story == a.story && to >= a && to <= b {
+        return sel_result(s);
+    }
+    if s.doc.para_at(&to).is_none() {
+        return Err(CmdError::Failed("there is no text to drop on there".into()));
+    }
+    super::controls::check_delete(s, &a, &b)?;
+    let saved_clipboard = (s.clipboard.take(), std::mem::take(&mut s.clipboard_text));
+    s.pending_move = None;
+    let frag = s.doc.copy_range(&a, &b);
+    let result = (|| {
+        s.clipboard_text = frag.clipboard_text();
+        let tracked = s.doc.settings.track_changes;
+        let moved = if tracked { super::moves::cut_tracked(s)? } else { false };
+        if !moved {
+            delete_selection(s)?;
+        }
+        let target = if tracked { to.clone() } else { shift_after_delete(&a, &b, &to) };
+        let target = s.doc.clamp(&target);
+        s.sel = Selection::caret(target);
+        super::paste::insert(s, frag)?;
+        s.pending_move = None;
+        super::controls::restore_placeholder(s)?;
+        sel_result(s)
+    })();
+    s.clipboard = saved_clipboard.0;
+    s.clipboard_text = saved_clipboard.1;
+    result
+}
+
+/// Where `to` ends up after `a..b` is deleted from the document.
+fn shift_after_delete(a: &Pos, b: &Pos, to: &Pos) -> Pos {
+    if to.story != a.story || *to < *a {
+        return to.clone();
+    }
+    if a.path == b.path {
+        if to.path == a.path && to.off >= b.off {
+            return Pos { off: to.off - (b.off - a.off), ..to.clone() };
+        }
+        return to.clone();
+    }
+    if a.path.parent() == b.path.parent() {
+        if to.path == b.path && to.off >= b.off {
+            return Pos { path: a.path.clone(), off: a.off + (to.off - b.off), ..to.clone() };
+        }
+        if to.path.parent() == b.path.parent() && to.path.last() > b.path.last() {
+            let shift = b.path.last() - a.path.last();
+            return Pos { path: to.path.with_last(to.path.last() - shift), ..to.clone() };
+        }
+        // Top-level blocks removed before a table: its cell paths shift with the table.
+        if a.path.parent().is_empty()
+            && let Some(first) = to.path.0.first()
+            && (*first as usize) > b.path.last()
+        {
+            let shift = (b.path.last() - a.path.last()) as u32;
+            let mut path = to.path.clone();
+            path.0[0] = first - shift;
+            return Pos { path, ..to.clone() };
+        }
+    }
+    to.clone()
 }
 
 /// Paste keeps the source formatting: our own copy while the system clipboard still holds it,

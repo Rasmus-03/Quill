@@ -134,6 +134,53 @@ impl Recorder<'_> {
         a.touch();
     }
 
+    fn table_props(&mut self, before: &TableProps, after: &mut TableProps) {
+        if let Some(want) = self.change(before, after, TableProps::formatting, |t| &t.fmt_change) {
+            after.fmt_change = want;
+        }
+    }
+
+    fn row_props(&mut self, before: &RowProps, after: &mut RowProps) {
+        if let Some(want) = self.change(before, after, RowProps::formatting, |r| &r.fmt_change) {
+            after.fmt_change = want;
+        }
+    }
+
+    fn cell_props(&mut self, before: &CellProps, after: &mut CellProps) {
+        if let Some(want) = self.change(before, after, CellProps::formatting, |c| &c.fmt_change) {
+            after.fmt_change = want;
+        }
+    }
+
+    /// Record a section's formatting change; true when it changed.
+    fn section(&mut self, before: &SectionProps, after: &mut SectionProps) -> bool {
+        match self.change(before, after, SectionProps::formatting, |s| &s.fmt_change) {
+            Some(want) => {
+                after.fmt_change = want;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tracked changes of style definitions (`w:pPrChange`/`w:rPrChange` inside styles.xml).
+    fn styles(&mut self, before: &wordcraft_doc::styles::StyleSheet, after: &mut wordcraft_doc::styles::StyleSheet) {
+        if before.styles.len() != after.styles.len() {
+            return;
+        }
+        for (b, a) in before.styles.iter().zip(after.styles.iter_mut()) {
+            if b.id != a.id {
+                continue;
+            }
+            if let Some(want) = self.change(&b.para, &a.para, ParaProps::formatting, |p| &p.fmt_change) {
+                a.para.fmt_change = want;
+            }
+            if let Some(want) = self.change(&b.chr, &a.chr, CharProps::formatting, |c| &c.fmt_change) {
+                a.chr.fmt_change = want;
+            }
+        }
+    }
+
     fn blocks(&mut self, before: &Blocks, after: &mut Blocks, depth: usize) {
         if before.len() != after.len() || depth > MAX_DEPTH {
             return;
@@ -146,15 +193,28 @@ impl Recorder<'_> {
                 (Block::Para(pb), Block::Para(pa)) if pb.text == pa.text => {
                     if let Block::Para(pa) = Arc::make_mut(a) {
                         self.para(pb, pa);
+                        let mut touched = false;
+                        if let (Some(sb), Some(sa)) = (&pb.section, pa.section.as_deref_mut()) {
+                            touched = self.section(sb, sa);
+                        }
+                        if touched {
+                            pa.touch();
+                        }
                     }
                 }
-                (Block::Table(tb), Block::Table(ta)) if tb.rows.len() == ta.rows.len() => {
+                (Block::Table(tb), Block::Table(_)) => {
                     let Block::Table(ta) = Arc::make_mut(a) else { continue };
+                    self.table_props(&tb.props, &mut ta.props);
+                    if tb.rows.len() != ta.rows.len() {
+                        continue;
+                    }
                     for (rb, ra) in tb.rows.iter().zip(ta.rows.iter_mut()) {
+                        self.row_props(&rb.props, &mut ra.props);
                         if rb.cells.len() != ra.cells.len() {
                             continue;
                         }
                         for (cb, ca) in rb.cells.iter().zip(ra.cells.iter_mut()) {
+                            self.cell_props(&cb.props, &mut ca.props);
                             self.blocks(&cb.blocks, &mut ca.blocks, depth + 1);
                         }
                     }
@@ -171,6 +231,7 @@ pub(crate) fn record(s: &mut Session, id: &str, before: &Document) {
     if !s.doc.settings.track_changes || !s.prefs.markup.track_formatting || !records(id) {
         return;
     }
+    let same_shape = before.body.len() == s.doc.body.len();
     let author = s.author.clone();
     let doc = &mut s.doc;
     let mut r = Recorder { author, date: super::now_iso(), before: &before.revisions, revisions: &mut doc.revisions, rid: None };
@@ -179,6 +240,12 @@ pub(crate) fn record(s: &mut Session, id: &str, before: &Document) {
         if let Some(pa) = doc.parts.get_mut(k) {
             r.blocks(&pb.blocks, &mut pa.blocks, 0);
         }
+    }
+    // The final section is not on a paragraph, so compare it here; adding or removing a section
+    // break changes the body's shape and is a structural edit, not a section formatting change.
+    r.styles(&before.styles, &mut doc.styles);
+    if same_shape {
+        r.section(&before.last_section, &mut doc.last_section);
     }
 }
 
@@ -219,8 +286,7 @@ pub fn para_diff(p: &ParaProps) -> Vec<Value> {
 
 /// A section's change: the properties it set.
 pub fn section_diff(s: &SectionProps) -> Vec<Value> {
-    let strip = |s: &SectionProps| SectionProps { fmt_change: None, headers: Default::default(), footers: Default::default(), ..s.clone() };
-    s.fmt_change.as_ref().map(|ch| diff(&strip(&ch.old), &strip(s))).unwrap_or_default()
+    s.fmt_change.as_ref().map(|ch| diff(&ch.old.formatting(), &s.formatting())).unwrap_or_default()
 }
 
 /// "Formatted: Bold, Not italic, Size: 14" — the change in plain English, for agents.
@@ -276,6 +342,19 @@ pub fn resolve_para(p: &mut ParaProps, accept: bool) {
     let Some(ch) = p.fmt_change.take() else { return };
     if !accept {
         *p = ch.old.formatting();
+    }
+}
+
+/// Accept or reject one style definition's change.
+pub fn resolve_style(st: &mut wordcraft_doc::styles::Style, accept: bool) {
+    resolve_para(&mut st.para, accept);
+    resolve_char(&mut st.chr, accept);
+}
+
+/// Accept (drop the record) or reject (restore the old definition) style-definition changes.
+pub fn resolve_styles(sheet: &mut wordcraft_doc::styles::StyleSheet, accept: bool) {
+    for st in &mut sheet.styles {
+        resolve_style(st, accept);
     }
 }
 
@@ -346,20 +425,11 @@ pub fn resolve_section(s: &mut SectionProps, accept: bool) {
 
 /// A table's, row's or cell's change: the properties it set.
 pub fn table_diff(t: &TableProps) -> Vec<Value> {
-    t.fmt_change
-        .as_ref()
-        .map(|ch| diff(&TableProps { fmt_change: None, ..ch.old.clone() }, &TableProps { fmt_change: None, ..t.clone() }))
-        .unwrap_or_default()
+    t.fmt_change.as_ref().map(|ch| diff(&ch.old.formatting(), &t.formatting())).unwrap_or_default()
 }
 pub fn row_diff(r: &RowProps) -> Vec<Value> {
-    r.fmt_change
-        .as_ref()
-        .map(|ch| diff(&RowProps { fmt_change: None, ..ch.old.clone() }, &RowProps { fmt_change: None, ..r.clone() }))
-        .unwrap_or_default()
+    r.fmt_change.as_ref().map(|ch| diff(&ch.old.formatting(), &r.formatting())).unwrap_or_default()
 }
 pub fn cell_diff(c: &CellProps) -> Vec<Value> {
-    c.fmt_change
-        .as_ref()
-        .map(|ch| diff(&CellProps { fmt_change: None, ..ch.old.clone() }, &CellProps { fmt_change: None, ..c.clone() }))
-        .unwrap_or_default()
+    c.fmt_change.as_ref().map(|ch| diff(&ch.old.formatting(), &c.formatting())).unwrap_or_default()
 }

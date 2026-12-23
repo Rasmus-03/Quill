@@ -310,6 +310,16 @@ pub struct MarkupOptions {
     pub changed_lines_color: Option<Rgb>,
     /// Record formatting changes while tracking.
     pub track_formatting: bool,
+    /// Record moves while tracking: a tracked cut and paste turns into a move.
+    pub track_moves: bool,
+    /// How moved-away text is marked.
+    pub moved_from_mark: DeleteMark,
+    /// `None` = green.
+    pub moved_from_color: Option<Rgb>,
+    /// How moved-to text is marked.
+    pub moved_to_mark: InsertMark,
+    /// `None` = green.
+    pub moved_to_color: Option<Rgb>,
 }
 
 impl Default for MarkupOptions {
@@ -327,6 +337,11 @@ impl Default for MarkupOptions {
             changed_lines: ChangeBar::default(),
             changed_lines_color: None,
             track_formatting: true,
+            track_moves: true,
+            moved_from_mark: DeleteMark::DoubleStrikethrough,
+            moved_from_color: None,
+            moved_to_mark: InsertMark::DoubleUnderline,
+            moved_to_color: None,
         }
     }
 }
@@ -780,18 +795,19 @@ fn lines(
             let del = rc.del.filter(|_| shown);
             let ins = rc.ins.filter(|_| shown && del.is_none());
             let author = |r: u32| revision_color(doc.revisions.get(r as usize).map(|v| author_index(doc, &v.author)).unwrap_or(0));
-            // Moved text: green, double strikethrough where it was, double underline where it went.
+            // Moved text: green, double strikethrough where it was and double underline where it
+            // went by default, or the moved-from/moved-to options from Track Changes Options.
             let moved_to = doc.move_name(ins).is_some();
             let moved_from = del.is_some() && doc.move_name(del).is_some();
             let color = match (ins, del) {
-                (_, Some(_)) if moved_from => MOVE_COLOR,
-                (Some(_), _) if moved_to => MOVE_COLOR,
+                (_, Some(_)) if moved_from => m.moved_from_color.unwrap_or(MOVE_COLOR),
+                (Some(_), _) if moved_to => m.moved_to_color.unwrap_or(MOVE_COLOR),
                 (Some(r), _) => m.insert_color.unwrap_or_else(|| author(r)),
                 (None, Some(r)) => m.delete_color.unwrap_or_else(|| author(r)),
                 _ => text_color(&rc.color, rc.shading.or(rc.highlight)),
             };
-            let ins_mark = ins.map(|_| if moved_to { InsertMark::DoubleUnderline } else { m.insert_mark });
-            let del_mark = del.map(|_| if moved_from { DeleteMark::DoubleStrikethrough } else { m.delete_mark });
+            let ins_mark = ins.map(|_| if moved_to { m.moved_to_mark } else { m.insert_mark });
+            let del_mark = del.map(|_| if moved_from { m.moved_from_mark } else { m.delete_mark });
             if del_mark == Some(DeleteMark::Caret) {
                 // A caret where the text was, instead of the text.
                 if let Some(cx) = line.cl_left(run_start).map(|c| x + c) {
@@ -1093,7 +1109,8 @@ fn lines(
                 // A tracked (inserted or deleted) paragraph mark is drawn in its author's colour.
                 let m = &opts.revisions;
                 let color = para.filter(|_| opts.markup && m.insertions_deletions).and_then(|p| match (p.mark.ins, p.mark.del) {
-                    (ins, del) if doc.move_name(del).is_some() || (del.is_none() && doc.move_name(ins).is_some()) => Some(MOVE_COLOR),
+                    (_, del) if doc.move_name(del).is_some() => Some(m.moved_from_color.unwrap_or(MOVE_COLOR)),
+                    (ins, None) if doc.move_name(ins).is_some() => Some(m.moved_to_color.unwrap_or(MOVE_COLOR)),
                     (_, Some(r)) => Some(
                         m.delete_color
                             .unwrap_or_else(|| revision_color(doc.revisions.get(r as usize).map(|v| author_index(doc, &v.author)).unwrap_or(0))),

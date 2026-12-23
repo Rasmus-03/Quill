@@ -43,7 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .pure(),
         CommandSpec::new("review.trackingOptions", "Track Changes Options", "Review › Tracking", tracking_options)
             .params(
-                r#"{"comments"?: bool, "ink"?: bool, "insertionsDeletions"?: bool, "formatting"?: bool, "balloons"?: "revisions|inline|commentsAndFormatting", "insertMark"?: "underline|doubleUnderline|bold|italic|strikethrough|colorOnly|none", "insertColor"?: "byAuthor" | "RRGGBB", "deleteMark"?: "strikethrough|doubleStrikethrough|hidden|caret|hash|underline|colorOnly", "deleteColor"?: "byAuthor" | "RRGGBB", "changedLines"?: "outside|left|right|none", "changedLinesColor"?: "auto" | "RRGGBB", "trackFormatting"?: bool} → the options (omit all to read them)"#,
+                r#"{"comments"?: bool, "ink"?: bool, "insertionsDeletions"?: bool, "formatting"?: bool, "balloons"?: "revisions|inline|commentsAndFormatting", "insertMark"?: "underline|doubleUnderline|bold|italic|strikethrough|colorOnly|none", "insertColor"?: "byAuthor" | "RRGGBB", "deleteMark"?: "strikethrough|doubleStrikethrough|hidden|caret|hash|underline|colorOnly", "deleteColor"?: "byAuthor" | "RRGGBB", "changedLines"?: "outside|left|right|none", "changedLinesColor"?: "auto" | "RRGGBB", "trackFormatting"?: bool, "trackMoves"?: bool, "movedFromMark"?: "doubleStrikethrough|strikethrough|underline|colorOnly", "movedFromColor"?: "green" | "RRGGBB", "movedToMark"?: "underline|doubleUnderline|bold|italic|strikethrough|colorOnly|none", "movedToColor"?: "green" | "RRGGBB"} → the options (omit all to read them)"#,
             )
             .pure(),
         CommandSpec::new("review.wordCount", "Word Count", "Review › Proofing", word_count)
@@ -359,6 +359,25 @@ fn resolve_cell(s: &mut Session, story: StoryRef, path: &wordcraft_doc::Path, ac
     Ok(true)
 }
 
+/// Accept or reject the section formatting change at the caret: a paragraph's own section
+/// break at the end of the paragraph, else the document's final section at the end of the body.
+fn resolve_section_at(s: &mut Session, at: &Pos, accept: bool) -> Result<bool, CmdError> {
+    let para_section = s.doc.para_at(at).is_some_and(|p| at.off == p.len() && p.section.as_ref().is_some_and(|x| x.fmt_change.is_some()));
+    if para_section {
+        let p = s.doc.para_mut(at.story, &at.path)?;
+        if let Some(sec) = p.section.as_deref_mut() {
+            fmt_revisions::resolve_section(sec, accept);
+            p.touch();
+        }
+        return Ok(true);
+    }
+    if at.story == StoryRef::Body && s.doc.last_section.fmt_change.is_some() && s.doc.end_of(StoryRef::Body) == *at {
+        fmt_revisions::resolve_section(&mut s.doc.last_section, accept);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// A tracked change, for navigation and the Reviewing Pane: its range, kind (`insert`,
 /// `delete`, `format`), revision, and for a formatting change the properties it set.
 struct Change {
@@ -367,12 +386,29 @@ struct Change {
     kind: &'static str,
     rev: Option<u32>,
     props: Vec<Value>,
+    /// The display name of the style whose definition changed, when this is a style change.
+    style: Option<String>,
 }
 
 impl Change {
     fn format(a: Pos, b: Pos, rev: u32, props: Vec<Value>) -> Change {
-        Change { a, b, kind: "format", rev: Some(rev), props }
+        Change { a, b, kind: "format", rev: Some(rev), props, style: None }
     }
+}
+
+/// Where a style-definition change sits: the first body paragraph using the style, else the
+/// start of the body (Word shows it as a balloon at the top of the first page).
+fn style_anchor(s: &Session, id: &str) -> Pos {
+    let paths = s.doc.para_paths(StoryRef::Body);
+    let fallback = paths.first().map(|path| Pos { story: StoryRef::Body, path: path.clone(), off: 0 }).unwrap_or_else(|| Pos::body(0, 0));
+    for path in &paths {
+        let Some(p) = s.doc.para(StoryRef::Body, path) else { continue };
+        let para_style = p.props.style.as_deref().unwrap_or("Normal");
+        if para_style == id || p.runs.iter().any(|r| r.props.style.as_deref() == Some(id)) || p.mark.style.as_deref() == Some(id) {
+            return Pos { story: StoryRef::Body, path: path.clone(), off: 0 };
+        }
+    }
+    fallback
 }
 
 /// The tracked paragraph mark at the end of the paragraph at `path`, as a change range: from
@@ -385,7 +421,7 @@ fn mark_change(s: &Session, story: StoryRef, path: &wordcraft_doc::Path) -> Opti
     }
     let a = Pos { story, path: path.clone(), off: p.len() };
     let b = if super::has_next_para(s, story, path) { Pos { story, path: path.with_last(path.last().saturating_add(1)), off: 0 } } else { a.clone() };
-    Some(Change { a, b, kind, rev: p.mark.ins.or(p.mark.del), props: Vec::new() })
+    Some(Change { a, b, kind, rev: p.mark.ins.or(p.mark.del), props: Vec::new(), style: None })
 }
 
 /// The kind of an insertion / deletion change: `insert`, `delete`, or for one end of a move
@@ -435,6 +471,7 @@ fn resolve_all(s: &mut Session, accept: bool) -> CmdResult {
         fmt_revisions::resolve_containers(&mut part.blocks, accept, 0);
     }
     fmt_revisions::resolve_section(&mut s.doc.last_section, accept);
+    fmt_revisions::resolve_styles(&mut s.doc.styles, accept);
     s.doc.revisions.clear();
     s.clamp_selection();
     sel_result(s)
@@ -504,6 +541,23 @@ fn resolve_sel(s: &mut Session, accept: bool) -> CmdResult {
                 if resolve_cell(s, a.story, &a.path, accept)? {
                     return sel_result(s);
                 }
+                if resolve_section_at(s, &a, accept)? {
+                    return sel_result(s);
+                }
+                // A style-definition change at its anchor (the first paragraph using the style).
+                let style_id = s
+                    .doc
+                    .styles
+                    .styles
+                    .iter()
+                    .find(|st| (st.para.fmt_change.is_some() || st.chr.fmt_change.is_some()) && style_anchor(s, &st.id) == a)
+                    .map(|st| st.id.clone());
+                if let Some(id) = style_id
+                    && let Some(st) = s.doc.styles.styles.iter_mut().find(|st| st.id == id)
+                {
+                    fmt_revisions::resolve_style(st, accept);
+                    return sel_result(s);
+                }
                 return nav_change(s, 1);
             }
         }
@@ -522,6 +576,12 @@ fn resolve_sel(s: &mut Session, accept: bool) -> CmdResult {
         resolve_para(s, a.story, &path, from, to, mark, props, accept)?;
         if ranged {
             resolve_cell(s, a.story, &path, accept)?;
+        }
+    }
+    if ranged && a.story == StoryRef::Body && s.doc.last_section.fmt_change.is_some() {
+        let end = s.doc.end_of(StoryRef::Body);
+        if end >= a && end <= b {
+            fmt_revisions::resolve_section(&mut s.doc.last_section, accept);
         }
     }
     super::moves::resolve(s, &moves, accept)?;
@@ -557,7 +617,7 @@ fn changes(s: &Session) -> Vec<Change> {
         for (r, c) in p.run_ranges() {
             let kind = run_kind(&s.doc, c.ins, c.del);
             if !kind.is_empty() {
-                out.push(Change { a: mk(&path, r.start), b: mk(&path, r.end), kind, rev: c.ins.or(c.del), props: Vec::new() });
+                out.push(Change { a: mk(&path, r.start), b: mk(&path, r.end), kind, rev: c.ins.or(c.del), props: Vec::new(), style: None });
             }
             let Some(ch) = &c.fmt_change else { continue };
             let props = fmt_revisions::char_diff(c);
@@ -584,6 +644,22 @@ fn changes(s: &Session) -> Vec<Change> {
         let end = s.doc.end_of(StoryRef::Body);
         out.push(Change::format(end.clone(), end, ch.rev, fmt_revisions::section_diff(&s.doc.last_section)));
     }
+    // Style-definition changes (`w:pPrChange`/`w:rPrChange` in styles.xml), at their anchor.
+    for st in &s.doc.styles.styles {
+        let rev = st.para.fmt_change.as_ref().map(|c| c.rev).or_else(|| st.chr.fmt_change.as_ref().map(|c| c.rev));
+        let Some(rev) = rev else { continue };
+        let mut props = Vec::new();
+        if st.para.fmt_change.is_some() {
+            props.extend(fmt_revisions::para_diff(&st.para));
+        }
+        if st.chr.fmt_change.is_some() {
+            props.extend(fmt_revisions::char_diff(&st.chr));
+        }
+        let at = style_anchor(s, &st.id);
+        out.push(Change { a: at.clone(), b: at, kind: "format", rev: Some(rev), props, style: Some(st.name.clone()) });
+    }
+    // Stable: changes at the same place keep their order, and style anchors sort into place.
+    out.sort_by(|x, y| x.a.cmp(&y.a));
     out
 }
 
@@ -601,7 +677,7 @@ pub fn format_changes(s: &Session) -> Vec<(Pos, String, Vec<Value>)> {
 
 /// Whether the document has any tracked formatting change (cheap: stops at the first).
 pub fn has_format_changes(doc: &wordcraft_doc::Document) -> bool {
-    if doc.last_section.fmt_change.is_some() {
+    if doc.last_section.fmt_change.is_some() || doc.styles.styles.iter().any(|st| st.para.fmt_change.is_some() || st.chr.fmt_change.is_some()) {
         return true;
     }
     doc.para_paths(StoryRef::Body).iter().any(|path| {
@@ -728,7 +804,12 @@ fn list_changes(s: &mut Session, _: &Value) -> CmdResult {
                     "author": rev.map(|r| r.author.clone()), "date": rev.map(|r| r.date.clone()),
                 });
                 if c.kind == "format" {
-                    v["description"] = json!(fmt_revisions::describe(&c.props));
+                    let mut desc = fmt_revisions::describe(&c.props);
+                    if let Some(name) = &c.style {
+                        desc = if desc.is_empty() { format!("Style Definition: {name}") } else { format!("Style Definition: {name} ({desc})") };
+                        v["style"] = json!(name);
+                    }
+                    v["description"] = json!(desc);
                     v["props"] = json!(c.props);
                 }
                 // One end of a move: its name links it with the other end.
@@ -917,6 +998,7 @@ fn tracking_options(s: &mut Session, v: &Value) -> CmdResult {
         ("insertionsDeletions", &mut m.insertions_deletions),
         ("formatting", &mut m.formatting),
         ("trackFormatting", &mut m.track_formatting),
+        ("trackMoves", &mut m.track_moves),
     ] {
         if let Some(b) = p::bool(v, k) {
             *f = b;
@@ -931,11 +1013,19 @@ fn tracking_options(s: &mut Session, v: &Value) -> CmdResult {
     if let Some(x) = pick("deleteMark") {
         m.delete_mark = DeleteMark::parse(x).ok_or_else(|| CmdError::Params("unknown `deleteMark`".into()))?;
     }
+    if let Some(x) = pick("movedFromMark") {
+        m.moved_from_mark = DeleteMark::parse(x).ok_or_else(|| CmdError::Params("unknown `movedFromMark`".into()))?;
+    }
+    if let Some(x) = pick("movedToMark") {
+        m.moved_to_mark = InsertMark::parse(x).ok_or_else(|| CmdError::Params("unknown `movedToMark`".into()))?;
+    }
     if let Some(x) = pick("changedLines") {
         m.changed_lines = ChangeBar::parse(x).ok_or_else(|| CmdError::Params("unknown `changedLines`".into()))?;
     }
     m.insert_color = color("insertColor", "byAuthor", m.insert_color)?;
     m.delete_color = color("deleteColor", "byAuthor", m.delete_color)?;
+    m.moved_from_color = color("movedFromColor", "green", m.moved_from_color)?;
+    m.moved_to_color = color("movedToColor", "green", m.moved_to_color)?;
     m.changed_lines_color = color("changedLinesColor", "auto", m.changed_lines_color)?;
     if m != s.prefs.markup {
         s.prefs.markup = m;
@@ -961,6 +1051,11 @@ pub fn tracking_json(m: &wordcraft_layout::display::MarkupOptions) -> Value {
         "changedLines": m.changed_lines.name(),
         "changedLinesColor": hex(m.changed_lines_color, "auto"),
         "trackFormatting": m.track_formatting,
+        "trackMoves": m.track_moves,
+        "movedFromMark": m.moved_from_mark.name(),
+        "movedFromColor": hex(m.moved_from_color, "green"),
+        "movedToMark": m.moved_to_mark.name(),
+        "movedToColor": hex(m.moved_to_color, "green"),
     })
 }
 
@@ -1305,5 +1400,186 @@ mod tests {
         let p = body_para(&s);
         assert_eq!((p.props.align, p.props.fmt_change.is_none()), (Some(wordcraft_doc::props::Align::Center), true));
         assert!(s.run("review.changes", &json!({})).unwrap().as_array().unwrap().is_empty());
+    }
+
+    /// #5: table, row and cell formatting with Track Changes on is recorded, listed and resolved.
+    #[test]
+    fn table_formatting_changes_are_tracked_and_resolved() {
+        let mut s = Session::new(Document::new());
+        s.view.proofing = false;
+        s.author = "Ana".into();
+        s.run("document.setText", &json!({"text": "Cell text"})).unwrap();
+        s.run("insert.table", &json!({"rows": 1, "cols": 2})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        let (tp, r, c) = s.sel.focus.path.cell().expect("the caret is in the new table");
+        s.run("table.shading", &json!({"color": "FFFF00"})).unwrap();
+        let t = s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap();
+        let cell = &t.rows[r].cells[c].props;
+        let ch = cell.fmt_change.as_deref().expect("a tracked cell shading change");
+        assert_eq!((cell.shading, ch.old.shading), (Some(wordcraft_doc::Rgb(0xFF, 0xFF, 0)), None));
+        let list = s.run("review.changes", &json!({})).unwrap();
+        let described: Vec<&str> =
+            list.as_array().unwrap().iter().filter(|x| x["kind"] == "format").filter_map(|x| x["description"].as_str()).collect();
+        assert!(described.iter().any(|x| x.contains("Shading")), "{list:#}");
+        s.run("review.rejectAll", &json!({})).unwrap();
+        let cell = &s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap().rows[r].cells[c].props;
+        assert_eq!((cell.shading, cell.fmt_change.is_none()), (None, true), "reject restores the cell");
+
+        // A row's height and a cell's vertical alignment, accepted.
+        s.run("table.properties", &json!({"rowHeight": 36, "headerRow": true, "valign": "center"})).unwrap();
+        let t = s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap();
+        let row = &t.rows[r].props;
+        assert_eq!((row.height, row.header, row.fmt_change.as_ref().map(|x| x.old.header)), (Some(36.0), true, Some(false)));
+        let cell = &t.rows[r].cells[c].props;
+        assert_eq!(
+            (cell.valign, cell.fmt_change.as_ref().map(|x| x.old.valign)),
+            (wordcraft_doc::props::VAlign::Center, Some(wordcraft_doc::props::VAlign::Top))
+        );
+        // Saved and opened again, the changes are still there.
+        let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+        let t = back.table(wordcraft_doc::StoryRef::Body, &tp).unwrap();
+        assert!(t.rows[r].props.fmt_change.is_some() && t.rows[r].cells[c].props.fmt_change.is_some());
+        s.run("review.acceptAll", &json!({})).unwrap();
+        let t = s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap();
+        assert!(t.rows[r].props.fmt_change.is_none() && t.rows[r].cells[c].props.fmt_change.is_none());
+        assert_eq!((t.rows[r].props.height, t.rows[r].cells[c].props.valign), (Some(36.0), wordcraft_doc::props::VAlign::Center));
+
+        // A table's own borders are a table change, placed at the start of the first cell.
+        s.run("table.borders", &json!({"kind": "all", "width": 1.0})).unwrap();
+        let t = s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap();
+        assert!(t.props.fmt_change.is_some() && t.props.borders.is_some());
+        let list = s.run("review.changes", &json!({})).unwrap();
+        assert!(
+            list.as_array().unwrap().iter().any(|x| x["kind"] == "format" && x["description"].as_str().is_some_and(|d| d.contains("Border"))),
+            "{list:#}"
+        );
+        s.run("review.acceptAll", &json!({})).unwrap();
+        assert!(s.doc.table(wordcraft_doc::StoryRef::Body, &tp).unwrap().props.fmt_change.is_none());
+    }
+
+    /// #5: section formatting with Track Changes on is recorded, listed, saved and resolved.
+    #[test]
+    fn section_formatting_changes_are_tracked_and_resolved() {
+        let mut s = Session::new(Document::new());
+        s.view.proofing = false;
+        s.author = "Ana".into();
+        s.run("document.setText", &json!({"text": "Hello world"})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("layout.margins", &json!({"left": 144})).unwrap();
+        let ch = s.doc.last_section.fmt_change.as_deref().expect("a tracked section change");
+        assert_eq!((s.doc.last_section.margin_left, ch.old.margin_left), (144.0, 72.0));
+        let list = s.run("review.changes", &json!({})).unwrap();
+        let props = &list.as_array().unwrap().iter().find(|x| x["kind"] == "format").expect("a formatting change")["props"];
+        assert!(props.as_array().unwrap().iter().any(|p| p["prop"] == "marginLeft" && p["value"] == 144.0), "{list:#}");
+        // Saved and opened again, the section change is still there.
+        let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+        assert_eq!(back.last_section.fmt_change.as_ref().map(|x| x.old.margin_left), Some(72.0));
+        // Accept at the end of the body: just the section change.
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("review.accept", &json!({})).unwrap();
+        assert_eq!((s.doc.last_section.margin_left, s.doc.last_section.fmt_change.is_none()), (144.0, true));
+        assert!(s.run("review.changes", &json!({})).unwrap().as_array().unwrap().is_empty());
+        // Change the margins again and Reject at the end: the earlier value comes back.
+        s.run("layout.margins", &json!({"left": 72})).unwrap();
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("review.reject", &json!({})).unwrap();
+        assert_eq!((s.doc.last_section.margin_left, s.doc.last_section.fmt_change.is_none()), (144.0, true));
+
+        s.run("layout.orientation", &json!({"value": "landscape"})).unwrap();
+        let ch = s.doc.last_section.fmt_change.as_deref().expect("a tracked orientation change");
+        assert!(s.doc.last_section.landscape && !ch.old.landscape);
+        s.run("review.acceptAll", &json!({})).unwrap();
+        assert!(s.doc.last_section.landscape && s.doc.last_section.fmt_change.is_none());
+    }
+
+    /// #5: changing a style definition with Track Changes on records it on the style, keeps it
+    /// through save and open, and accept/reject resolves the definition.
+    #[test]
+    fn style_definition_changes_are_tracked_and_resolved() {
+        use wordcraft_doc::CharProps;
+        let mut s = Session::new(Document::new());
+        s.author = "Ana".into();
+        s.run("document.setText", &json!({"text": "Title"})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("styles.modify", &json!({"style": "Heading1", "chr": {"italic": true}})).unwrap();
+        let st = s.doc.styles.get("Heading1").unwrap();
+        let ch = st.chr.fmt_change.as_deref().expect("a tracked style change");
+        assert_eq!((st.chr.italic, ch.old.italic), (Some(true), None));
+        assert!(s.doc.styles.resolve_char(Some("Heading1"), &CharProps::default()).italic);
+        assert!(super::has_format_changes(&s.doc));
+        // Saved and opened again, the style change is still there.
+        let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+        let b = back.styles.get("Heading1").unwrap();
+        assert_eq!(b.chr.fmt_change.as_ref().map(|x| (x.old.italic, x.rev)), Some((None, ch.rev)));
+        assert!(back.styles.resolve_char(Some("Heading1"), &CharProps::default()).italic);
+        // Listed in the Reviewing Pane at the first paragraph using the style (here the body start).
+        let list = s.run("review.changes", &json!({})).unwrap();
+        let entry = list.as_array().unwrap().iter().find(|x| x["style"] == "Heading 1").cloned().expect("the style change is listed");
+        assert!(entry["description"].as_str().unwrap().contains("Style Definition: Heading 1"), "{entry}");
+        assert_eq!(entry["start"], serde_json::to_value(super::style_anchor(&s, "Heading1")).unwrap());
+        // Accept at the style change's anchor: keeps the new definition and drops the record.
+        s.run("caret.set", &json!({"pos": serde_json::to_value(super::style_anchor(&s, "Heading1")).unwrap()})).unwrap();
+        s.run("review.accept", &json!({})).unwrap();
+        let st = s.doc.styles.get("Heading1").unwrap();
+        assert_eq!((st.chr.italic, st.chr.fmt_change.is_none()), (Some(true), true));
+        assert!(s.run("review.changes", &json!({})).unwrap().as_array().unwrap().is_empty());
+
+        // Modify again and Reject All restores the earlier definition.
+        s.run("styles.modify", &json!({"style": "Heading1", "chr": {"italic": false}})).unwrap();
+        s.run("review.rejectAll", &json!({})).unwrap();
+        let st = s.doc.styles.get("Heading1").unwrap();
+        assert_eq!((st.chr.italic, st.chr.fmt_change.is_none()), (Some(true), true));
+        // Accept All keeps a new definition and drops its change.
+        s.run("styles.modify", &json!({"style": "Heading1", "chr": {"italic": false}})).unwrap();
+        s.run("review.acceptAll", &json!({})).unwrap();
+        let st = s.doc.styles.get("Heading1").unwrap();
+        assert_eq!((st.chr.italic, st.chr.fmt_change.is_none()), (Some(false), true));
+        // With Track Changes off, changing a style definition records nothing.
+        s.run("review.trackChanges", &json!({"value": false})).unwrap();
+        s.run("styles.modify", &json!({"style": "Heading1", "chr": {"bold": true}})).unwrap();
+        let st = s.doc.styles.get("Heading1").unwrap();
+        assert!(st.chr.bold == Some(true) && st.chr.fmt_change.is_none());
+    }
+
+    /// #5: Track Changes Options sets the moved text's marks and colours, not only insertions and
+    /// deletions.
+    #[test]
+    fn move_options_change_how_moves_are_drawn() {
+        use wordcraft_doc::Rgb;
+        let mut s = Session::new(Document::new());
+        s.view.proofing = false;
+        s.run("document.setText", &json!({"text": "First one.\nSecond one.\nThird one."})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 1, "off": 0}, "focus": {"block": 2, "off": 0}})).unwrap();
+        s.run("edit.cut", &json!({})).unwrap();
+        s.run("caret.set", &json!({"pos": {"block": 0, "off": 0}})).unwrap();
+        s.run("edit.paste", &json!({})).unwrap();
+        // Defaults: both ends green.
+        let m = &s.prefs.markup;
+        assert_eq!((m.moved_from_color, m.moved_to_color), (None, None));
+        assert_eq!(m.moved_from_mark, wordcraft_layout::display::DeleteMark::DoubleStrikethrough);
+        assert_eq!(m.moved_to_mark, wordcraft_layout::display::InsertMark::DoubleUnderline);
+        let (d, _) = draws(&mut s);
+        let green = glyph_colors(&d).iter().any(|(c, _)| *c == wordcraft_layout::display::MOVE_COLOR);
+        assert!(green, "the moved text is green by default");
+        // Custom moved-from and moved-to colours and marks.
+        let r = s
+            .run(
+                "review.trackingOptions",
+                &json!({"movedFromColor": "0000FF", "movedToColor": "FF0000", "movedFromMark": "underline", "movedToMark": "bold"}),
+            )
+            .unwrap();
+        assert_eq!(
+            (r["movedFromColor"].as_str(), r["movedToColor"].as_str(), r["movedFromMark"].as_str(), r["movedToMark"].as_str()),
+            (Some("0000FF"), Some("FF0000"), Some("underline"), Some("bold"))
+        );
+        let (d, _) = draws(&mut s);
+        let colors = glyph_colors(&d);
+        assert!(colors.iter().any(|(c, _)| *c == Rgb(0, 0, 0xFF)), "the moved-away text is blue: {colors:?}");
+        assert!(colors.iter().any(|(c, bold)| *c == Rgb(0xFF, 0, 0) && *bold), "the moved-to text is red and bold: {colors:?}");
+        // Unknown choices are refused; reading keeps the values.
+        assert!(s.run("review.trackingOptions", &json!({"movedToMark": "sparkles"})).is_err());
+        let got = s.run("review.trackingOptions", &json!({})).unwrap();
+        assert_eq!((got["trackMoves"].as_bool(), got["movedToColor"].as_str()), (Some(true), Some("FF0000")));
     }
 }

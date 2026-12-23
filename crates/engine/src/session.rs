@@ -367,6 +367,9 @@ pub struct Session {
     pub math_history: Vec<String>,
     /// Decimal results (WordMat Num) vs exact (WordMat Exact, default).
     pub math_decimal: bool,
+    /// Persistent Maxima process owned by this session. It starts lazily on
+    /// the first calculation and stops when the session is dropped.
+    pub maxima: crate::maxima::MaximaService,
     pub find: FindState,
     /// Page x the caret tries to keep on Up/Down.
     pub goal_x: Option<f32>,
@@ -648,6 +651,7 @@ impl Session {
             math_last: None,
             math_history: Vec::new(),
             math_decimal: false,
+            maxima: crate::maxima::MaximaService::new(),
             find: FindState::default(),
             goal_x: None,
             page_hint: 0,
@@ -1036,6 +1040,8 @@ impl Session {
         self.doc = doc;
         self.doc.ensure_nonempty();
         self.password = None;
+        // A new document must not inherit session variables from the old one.
+        self.maxima.reset();
         self.sel = Selection::caret(self.doc.start_of(StoryRef::Body));
         self.pending = None;
         self.also_selected.clear();
@@ -1089,6 +1095,8 @@ impl Session {
             math_last: _,
             math_history: _,
             math_decimal: _,
+            // The persistent Maxima service belongs to the session, not to the document.
+            maxima: _,
             find: _,
             goal_x: _,
             page_hint: _,

@@ -6,11 +6,17 @@
 use serde_json::{Value, json};
 
 use super::mathcraft::{
-    Target, VarPick, ask_var, base_prelude, batch, check_maxima_safe_with, def_names, defs, dots_ctx, err, math_input, pick_var, split_top,
-    unbigfloat,
+    Target, ValidatedDefinitions, VarPick, ask_var, base_prelude, batch, def_names, dots_ctx, math_input, pick_var, split_top, unbigfloat,
+    validated_defs,
 };
+use crate::math::error::MathError;
 
 use super::sel_result;
+use crate::math::ast::Expr;
+use crate::math::codegen::MaximaCommand;
+use crate::math::notation::school_consts;
+use crate::math::pipeline::parse_checked;
+use crate::math::validate::validate_ast;
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
 /// Points per curve (one Maxima call each).
@@ -28,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
 /// One parsed curve: display text (Danish, original) and Maxima expression.
 struct Curve {
     display: String,
-    expr: String,
+    expr: Expr,
 }
 
 struct PlotSpec {
@@ -65,10 +71,10 @@ fn is_number(t: &str) -> bool {
 /// Parse `f(x)=x^2; sin(x), -5, 5`: curves, variable, range.
 /// A trailing pair of numbers is the range, but only when a non-number
 /// comes before it (bare `2,5` is the decimal number, not a range).
-fn parse_spec(raw: &str) -> Result<(Vec<String>, f64, f64), String> {
+fn parse_spec(raw: &str) -> Result<(Vec<String>, f64, f64), MathError> {
     let t = raw.trim();
     if t.is_empty() {
-        return Err("Select e.g. \"x^2, -5, 5\" first".to_string());
+        return Err(MathError::input("Select e.g. \"x^2, -5, 5\" first"));
     }
     let comma_parts = split_top(t);
     let mut range = None;
@@ -87,17 +93,17 @@ fn parse_spec(raw: &str) -> Result<(Vec<String>, f64, f64), String> {
     }
     let curves: Vec<String> = split_curves(&curve_text).into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
     if curves.is_empty() {
-        return Err("Select e.g. \"x^2, -5, 5\" first".to_string());
+        return Err(MathError::input("Select e.g. \"x^2, -5, 5\" first"));
     }
     if curves.len() > 3 {
-        return Err("At most 3 graphs at a time (separate with ;)".to_string());
+        return Err(MathError::limit("At most 3 graphs at a time (separate with ;)"));
     }
     let (from, to) = range.unwrap_or((-10.0, 10.0));
     if !from.is_finite() || !to.is_finite() || from >= to {
-        return Err("The range must be two numbers with from < to, e.g. \"x^2, -5, 5\"".to_string());
+        return Err(MathError::input("The range must be two numbers with from < to, e.g. \"x^2, -5, 5\""));
     }
     if to - from < 1e-9 {
-        return Err("The range is too small".to_string());
+        return Err(MathError::input("The range is too small"));
     }
     Ok((curves, from, to))
 }
@@ -134,43 +140,16 @@ fn strip_prefix(curve: &str) -> (Option<String>, String) {
     (None, t.to_string())
 }
 
-/// Lone `e` → `%e` (Euler, unless plotting in `e`), `ln(` → `log(`.
-fn school_consts(expr: &str, var: &str) -> String {
-    let mut out = String::with_capacity(expr.len() + 4);
-    let mut rest = expr;
-    while !rest.is_empty() {
-        if rest.starts_with("ln(") {
-            out.push_str("log(");
-            rest = &rest[3..];
-            continue;
-        }
-        if rest.starts_with('e') && var != "e" {
-            let after = &rest[1..];
-            let prev_ok = out.is_empty() || !out.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '%');
-            let next_ok = after.is_empty() || !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-            if prev_ok && next_ok {
-                out.push_str("%e");
-                rest = after;
-                continue;
-            }
-        }
-        let mut chars = rest.chars();
-        out.push(chars.next().unwrap_or_default());
-        rest = chars.as_str();
-    }
-    out
-}
-
 /// Full spec: normalize curves for Maxima, pick the variable.
 /// `None` = the variable picker was opened; stop this turn.
 fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result<Option<PlotSpec>, CmdError> {
-    let (curves_raw, from, to) = parse_spec(raw).map_err(err)?;
+    let (curves_raw, from, to) = parse_spec(raw)?;
     let mut displays = Vec::new();
     let mut hint: Option<String> = None;
     for c in &curves_raw {
         let (h, e) = strip_prefix(c);
         if e.is_empty() {
-            return Err(err(format!("\"{c}\" is not a function expression; use e.g. \"x^2, -5, 5\"")));
+            return Err(MathError::syntax(format!("\"{c}\" is not a function expression; use e.g. \"x^2, -5, 5\"")).into());
         }
         if hint.is_none() {
             hint = h;
@@ -181,52 +160,56 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
     // `pick_var` runs `listofvars(probe)` before `graf` checks each curve:
     // gate the probe here so a hostile spec (`x),system("…"),(x`) is
     // rejected before any Maxima process starts, not caught inside it.
-    check_maxima_safe_with(&probe, &def_names(s))?;
-    let var = match pick_var(s, v, &probe)? {
+    let protected = def_names(s);
+    let probe_expr = parse_checked(&probe, &protected)?;
+    let var = match pick_var(s, v, &probe_expr)? {
         VarPick::One(var) => var,
         VarPick::Many(vars) => {
             if let Some(h) = hint.filter(|h| vars.iter().any(|x| x == h)) {
                 h
             } else if from_param {
-                return Err(err(format!(
+                return Err(MathError::input(format!(
                     "Several variables ({}); pass e.g. {{\"var\": \"{}\"}}",
                     vars.join(", "),
                     vars.first().cloned().unwrap_or_default()
-                )));
+                ))
+                .into());
             } else {
                 ask_var(s, "math.graf", vars)?;
                 return Ok(None);
             }
         }
     };
-    let protected = def_names(s);
     let mut curves = Vec::new();
     for d in &displays {
         let mut prot = protected.clone();
         prot.push(var.clone());
-        let e = dots_ctx(d, &prot);
+        // Gate the raw curve too, before notation rewrites can change it.
+        let _ = parse_checked(d, &prot)?;
+        let normalized = dots_ctx(d, &prot);
         // School spellings: lone `e` is Euler, `ln(` is the natural log.
-        let e = school_consts(&e, &var);
-        curves.push(Curve { display: d.clone(), expr: e });
+        let normalized = school_consts(&normalized, &var);
+        let expr = parse_checked(&normalized, &prot)?;
+        curves.push(Curve { display: d.clone(), expr });
     }
     Ok(Some(PlotSpec { curves, var, from, to }))
 }
 
 /// Sample one curve: `Some((x, y))` per grid point, `None` = gap
 /// (pole, complex, undefined — drawn as a break).
-fn sample(pre: &[String], d: &[String], var: &str, expr: &str, from: f64, to: f64) -> Result<Vec<Option<(f64, f64)>>, String> {
+fn sample(s: &Session, pre: &[String], d: &[String], var: &str, expr: &Expr, from: f64, to: f64) -> Result<Vec<Option<(f64, f64)>>, MathError> {
     let mut xs = Vec::with_capacity(SAMPLES);
     for i in 0..SAMPLES {
         let x = from + (to - from) * i as f64 / (SAMPLES - 1) as f64;
         xs.push(format!("{x:.6}"));
     }
-    let cmd = format!("makelist(errcatch([X, float(ev({expr},{var}=X))]), X, [{}])", xs.join(","));
-    let out = batch(pre, d, &cmd)?;
+    let cmd = MaximaCommand::sample(expr.clone(), var, xs);
+    let out = batch(s, pre, d, &cmd.to_maxima())?;
     parse_points(&out)
 }
 
 /// Parse `[[x1,y1],[],[x2,y2]]` (`[]` = gap). Non-finite becomes a gap.
-fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
+fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, MathError> {
     let s = unbigfloat(s.trim());
     let b = s.as_bytes();
     let mut i = 0;
@@ -237,7 +220,7 @@ fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
     };
     skip_ws(&mut i);
     if b.get(i) != Some(&b'[') {
-        return Err("Could not read points from Maxima".to_string());
+        return Err(MathError::internal("Could not read points from Maxima"));
     }
     i += 1;
     let mut pts = Vec::new();
@@ -247,7 +230,7 @@ fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
             break;
         }
         if b.get(i) != Some(&b'[') {
-            return Err("Could not read points from Maxima".to_string());
+            return Err(MathError::internal("Could not read points from Maxima"));
         }
         i += 1;
         skip_ws(&mut i);
@@ -264,7 +247,7 @@ fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
             if nested {
                 skip_ws(&mut i);
                 if b.get(i) != Some(&b']') {
-                    return Err("Could not read points from Maxima".to_string());
+                    return Err(MathError::internal("Could not read points from Maxima"));
                 }
                 i += 1;
             }
@@ -273,19 +256,19 @@ fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
             let x = parse_num(&s, &mut i)?;
             skip_ws(&mut i);
             if b.get(i) != Some(&b',') {
-                return Err("Could not read points from Maxima".to_string());
+                return Err(MathError::internal("Could not read points from Maxima"));
             }
             i += 1;
             let y = parse_num(&s, &mut i)?;
             skip_ws(&mut i);
             if b.get(i) != Some(&b']') {
-                return Err("Could not read points from Maxima".to_string());
+                return Err(MathError::internal("Could not read points from Maxima"));
             }
             i += 1;
             if nested {
                 skip_ws(&mut i);
                 if b.get(i) != Some(&b']') {
-                    return Err("Could not read points from Maxima".to_string());
+                    return Err(MathError::internal("Could not read points from Maxima"));
                 }
                 i += 1;
             }
@@ -300,13 +283,13 @@ fn parse_points(s: &str) -> Result<Vec<Option<(f64, f64)>>, String> {
         }
     }
     if pts.is_empty() {
-        return Err("No points (is the range valid?)".to_string());
+        return Err(MathError::solve("No points (is the range valid?)"));
     }
     Ok(pts)
 }
 
 /// One number at `*i` (byte index); Maxima words (`inf`, `und`) → None.
-fn parse_num(s: &str, i: &mut usize) -> Result<Option<f64>, String> {
+fn parse_num(s: &str, i: &mut usize) -> Result<Option<f64>, MathError> {
     let b = s.as_bytes();
     while *i < b.len() && b[*i].is_ascii_whitespace() {
         *i += 1;
@@ -576,20 +559,20 @@ fn graf(s: &mut Session, v: &Value) -> CmdResult {
         return sel_result(s);
     };
     let pre = base_prelude();
-    let d = defs(s);
-    let allowed = def_names(s);
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let mut series = Vec::new();
     for c in &spec.curves {
-        super::mathcraft::check_maxima_safe_with(&c.expr, &allowed)?;
-        match sample(&pre, &d, &spec.var, &c.expr, spec.from, spec.to) {
+        validate_ast(&c.expr, &allowed)?;
+        match sample(s, &pre, &d, &spec.var, &c.expr, spec.from, spec.to) {
             Ok(pts) if pts.iter().any(|p| p.is_some()) => series.push(pts),
-            Ok(_) => return Err(err(format!("\"{}\" gav ingen punkter i intervallet", c.display))),
-            Err(e) => return Err(err(format!("Could not sample \"{}\": {e}", c.display))),
+            Ok(_) => return Err(MathError::solve(format!("\"{}\" gav ingen punkter i intervallet", c.display)).into()),
+            Err(e) => return Err(e.with_context(format!("Could not sample \"{}\"", c.display)).into()),
         }
     }
     let img = render(spec.from, spec.to, &series);
     let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| err(format!("Kunne ikke lave billede: {e}")))?;
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| MathError::internal(format!("Kunne ikke lave billede: {e}")))?;
     let names: Vec<&str> = spec.curves.iter().map(|c| c.display.as_str()).collect();
     let alt = format!("Graph: {} ({} from {} to {})", names.join(", "), spec.var, spec.from, spec.to);
     let width = v.get("width").and_then(Value::as_f64).unwrap_or(450.0) as f32;
@@ -638,7 +621,8 @@ mod tests {
         assert_eq!(pts[1], None);
         assert_eq!(pts[2], Some((1.0, 1.895494)));
         assert_eq!(pts[3], None);
-        assert!(parse_points("nonsense").is_err());
+        assert_eq!(parse_points("nonsense").unwrap_err().kind(), crate::MathErrorKind::Internal);
+        assert_eq!(parse_points("[]").unwrap_err().kind(), crate::MathErrorKind::Solve);
     }
 
     #[test]
@@ -675,7 +659,9 @@ mod tests {
     #[test]
     #[ignore]
     fn sampling_hits_maxima() {
-        let pts = sample(&base_prelude(), &[], "x", "x^2", -2.0, 2.0).unwrap();
+        let s = Session::new(Document::new());
+        let expr = parse_checked("x^2", &[]).unwrap();
+        let pts = sample(&s, &base_prelude(), &[], "x", &expr, -2.0, 2.0).unwrap();
         assert_eq!(pts.len(), SAMPLES);
         let n = pts.iter().flatten().count();
         assert!(n > SAMPLES - 4, "got {n}");

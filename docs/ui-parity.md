@@ -47,6 +47,7 @@ own (`AGENTS.md`: no Microsoft iconography, ever).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | trivial | Track Changes Options adds Track moves and the Moved from/to marks and colours (#5) |
 | 2026-12-22 | minor | Quill naming and current status refresh: Clipboard pane #264 landed; modal-dialog, shortcut and selection counts current |
 | 2026-12-22 | minor | Word selection keys (#24, gaps.md row 24): Shift+arrows/Home/End/PageUp/PageDown and Mod+Shift word, paragraph and document selection; 142 commands, 177 key combinations |
 | 2026-12-21 | trivial | t131 default shortcut count later corrected to 142 commands / 177 key combinations from the live registry (gaps.md row 24) |

@@ -4,6 +4,7 @@
 //! values. No Maxima on this path; input validation handles empty sets,
 //! invalid values and wrong data sizes.
 
+use crate::math::error::MathError;
 use crate::{CmdError, CmdResult, CommandSpec, Session};
 use serde_json::{Value, json};
 
@@ -66,7 +67,7 @@ pub struct HypothesisTest {
 }
 
 fn fail(msg: &str) -> CmdError {
-    CmdError::Failed(msg.to_string())
+    MathError::Input(msg.to_string()).into()
 }
 
 /// One data point per value; every value must be finite. Empty is refused.
@@ -447,10 +448,18 @@ mod tests {
 
     #[test]
     fn empty_dataset_is_refused() {
-        assert!(descriptive(&[]).is_err());
-        assert!(validate(&[]).is_err());
-        assert!(confidence_mean(&[], 0.95, 1.0).is_err());
-        assert!(chi_squared(&[], &[]).is_err());
+        assert_eq!(descriptive(&[]).unwrap_err().math_kind(), Some(crate::MathErrorKind::Input));
+        assert_eq!(validate(&[]).unwrap_err().math_kind(), Some(crate::MathErrorKind::Input));
+        assert_eq!(confidence_mean(&[], 0.95, 1.0).unwrap_err().math_kind(), Some(crate::MathErrorKind::Input));
+        assert_eq!(chi_squared(&[], &[]).unwrap_err().math_kind(), Some(crate::MathErrorKind::Input));
+    }
+
+    #[test]
+    fn descriptive_command_exposes_input_kind() {
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        let err = s.run("math.deskriptiv", &json!({"values": []})).unwrap_err();
+        assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Input));
+        assert!(err.to_string().contains("empty"), "{err}");
     }
 
     #[test]

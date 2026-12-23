@@ -687,14 +687,28 @@ fn styles_xml(doc: &Document) -> Vec<u8> {
         w.close("w:pPrDefault");
     }
     w.close("w:docDefaults");
+    let mut next_rev_id = 0u32;
     for st in &s.styles {
-        style_xml(&mut w, st);
+        style_xml(&mut w, st, doc, &mut next_rev_id);
     }
     w.close("w:styles");
     w.into_bytes()
 }
 
-fn style_xml(w: &mut W, st: &Style) {
+/// `w:id`, `w:author` and `w:date` of a tracked change by revision `idx` in styles.xml.
+fn style_change_attrs(doc: &Document, idx: u32, next_id: &mut u32) -> props::ChangeAttrs {
+    *next_id += 1;
+    let r = doc.revisions.get(idx as usize);
+    let author = r.map(|r| r.author.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| "Unknown".into());
+    let date = r.map(|r| r.date.clone()).unwrap_or_default();
+    let mut a = vec![("w:id", next_id.to_string()), ("w:author", author)];
+    if !date.is_empty() {
+        a.push(("w:date", date));
+    }
+    a
+}
+
+fn style_xml(w: &mut W, st: &Style, doc: &Document, next_rev_id: &mut u32) {
     let ty = match st.kind {
         StyleKind::Paragraph => "paragraph",
         StyleKind::Character => "character",
@@ -739,14 +753,32 @@ fn style_xml(w: &mut W, st: &Style) {
     if st.locked {
         w.empty("w:locked", &[]);
     }
-    if !st.para.is_empty() && st.kind != StyleKind::Character {
+    if (!st.para.is_empty() || st.para.fmt_change.is_some()) && st.kind != StyleKind::Character {
         w.open("w:pPr", &[]);
         props::ppr_inner(w, &st.para, false, None);
+        // A tracked change of the style's paragraph properties comes last (§17.13.5.29).
+        if let Some(ch) = st.para.fmt_change.as_deref() {
+            let a = style_change_attrs(doc, ch.rev, next_rev_id);
+            props::open_change(w, "w:pPrChange", &a);
+            w.open("w:pPr", &[]);
+            props::ppr_inner(w, &ch.old, false, None);
+            w.close("w:pPr");
+            w.close("w:pPrChange");
+        }
         w.close("w:pPr");
     }
-    if props::has_rpr(&st.chr) && st.kind != StyleKind::Numbering {
+    if (props::has_rpr(&st.chr) || st.chr.fmt_change.is_some()) && st.kind != StyleKind::Numbering {
         w.open("w:rPr", &[]);
         props::rpr_inner(w, &st.chr);
+        // A tracked change of the style's run properties comes last (§17.13.5.31).
+        if let Some(ch) = st.chr.fmt_change.as_deref() {
+            let a = style_change_attrs(doc, ch.rev, next_rev_id);
+            props::open_change(w, "w:rPrChange", &a);
+            w.open("w:rPr", &[]);
+            props::rpr_inner(w, &ch.old);
+            w.close("w:rPr");
+            w.close("w:rPrChange");
+        }
         w.close("w:rPr");
     }
     if let Some(t) = &st.table {

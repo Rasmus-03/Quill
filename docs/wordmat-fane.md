@@ -73,6 +73,17 @@ that it is missing, restart Quill after changing `PATH`, or launch it from an
 environment containing that `PATH`. The web build does not run Maxima; use the
 desktop app for calculations.
 
+Quill keeps one Maxima process per document session. The first calculation
+starts it and checks its version; later calculations reuse the process, its
+loaded definitions and earlier session variables, so repeated calculations and
+graphs with several curves avoid a new startup. Requests are serialized and
+framed with a unique end marker, with a 30-second timeout and a cancel path. A
+dead process is restarted, a new document resets the session, and a raw
+`{"cmd": ...}` Maxima command runs in a fresh session afterwards so it cannot
+corrupt cached state.
+Document math is normalized, parsed into an internal syntax tree, validated against the allowlist of names and functions, and then rendered as Maxima code. Raw `{"cmd": ...}` Maxima commands are the explicit escape hatch and are not parsed.
+Output and Unix memory limits remain in force.
+
 Real answers are the default (solved over the reals with stock Maxima).
 Experts may still point `MATHCRAFT_SOLVEREAL` at a `solvereal.mac` file for its
 solver; it is GPL-licensed and never ships with the app. Raw Maxima commands

@@ -53,7 +53,7 @@ fn in_use(s: &Session, rev: u32) -> bool {
 /// done) when it isn't such a cut.
 pub fn cut_tracked(s: &mut Session) -> Result<bool, CmdError> {
     let (a, b) = s.sel.ordered();
-    if !s.doc.settings.track_changes || a == b || a.story != b.story || !move_sized(&s.clipboard_text) {
+    if !s.doc.settings.track_changes || !s.prefs.markup.track_moves || a == b || a.story != b.story || !move_sized(&s.clipboard_text) {
         return Ok(false);
     }
     s.doc.revisions.push(Revision::new(RevisionKind::Delete, s.author.clone(), now_iso()));
@@ -71,7 +71,7 @@ pub fn cut_tracked(s: &mut Session) -> Result<bool, CmdError> {
 /// returns the revision for the pasted text (the destination). `None` = an ordinary insertion.
 pub fn take_paste(s: &mut Session, frag: &Fragment) -> Option<u32> {
     let m = s.pending_move.take()?;
-    if m.author != s.author || frag.plain_text() != m.text || !in_use(s, m.rev) {
+    if !s.prefs.markup.track_moves || m.author != s.author || frag.plain_text() != m.text || !in_use(s, m.rev) {
         return None;
     }
     let src = s.doc.revisions.get(m.rev as usize).filter(|r| r.kind == RevisionKind::Delete && r.move_name.is_none())?;
@@ -258,5 +258,66 @@ mod tests {
         s.run("review.reject", &json!({})).unwrap();
         assert_eq!(texts(&s), ["First one.", "Second one.", "Third one."]);
         assert!(kinds(&mut s).is_empty());
+    }
+
+    /// #5: dragging selected text to another place moves it in one step, keeps the clipboard,
+    /// and under Track Changes records a move for a dragged paragraph.
+    #[test]
+    fn dragging_text_moves_it_and_can_be_tracked_as_a_move() {
+        let mut s = Session::new(Document::new());
+        s.run("document.setText", &json!({"text": "Alpha beta gamma"})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 10}})).unwrap();
+        s.run("edit.copy", &json!({})).unwrap();
+        let clip = s.clipboard_text.clone();
+        let to = serde_json::to_value(Pos::body(0, 16)).unwrap();
+        s.run("edit.dragMove", &json!({"to": to})).unwrap();
+        assert_eq!(texts(&s), ["Alpha gamma beta"]);
+        assert_eq!(s.clipboard_text, clip, "a drag keeps the clipboard");
+        // Undo puts it back in one step.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(texts(&s), ["Alpha beta gamma"]);
+        // Dropping on the selection itself changes nothing.
+        s.run("select.range", &json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 10}})).unwrap();
+        let inside = serde_json::to_value(Pos::body(0, 7)).unwrap();
+        s.run("edit.dragMove", &json!({"to": inside})).unwrap();
+        assert_eq!(texts(&s), ["Alpha beta gamma"]);
+
+        // Under Track Changes, a dragged paragraph is a move.
+        let mut s = Session::new(Document::new());
+        s.run("document.setText", &json!({"text": "First one.\nSecond one.\nThird one."})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 1, "off": 0}, "focus": {"block": 2, "off": 0}})).unwrap();
+        let to = serde_json::to_value(Pos::body(0, 0)).unwrap();
+        s.run("edit.dragMove", &json!({"to": to})).unwrap();
+        assert_eq!(texts(&s), ["Second one.", "First one.", "Second one.", "Third one."]);
+        let k = kinds(&mut s);
+        assert!(k.iter().all(|(k, m)| k.starts_with("move") && m == "move1"), "{k:?}");
+    }
+
+    #[test]
+    fn track_moves_off_records_a_deletion_and_an_insertion() {
+        let mut s = Session::new(Document::new());
+        s.run("document.setText", &json!({"text": "First one.\nSecond one.\nThird one."})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("review.trackingOptions", &json!({"trackMoves": false})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 1, "off": 0}, "focus": {"block": 2, "off": 0}})).unwrap();
+        s.run("edit.cut", &json!({})).unwrap();
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("edit.paste", &json!({})).unwrap();
+        let k = kinds(&mut s);
+        assert!(k.iter().all(|(k, m)| m.is_null() && (k == "delete" || k == "insert")), "no move is recorded with Track moves off: {k:?}");
+        assert!(k.iter().any(|(k, _)| k == "delete") && k.iter().any(|(k, _)| k == "insert"), "{k:?}");
+
+        // With Track moves on, the same cut and paste is a move again.
+        let mut s = Session::new(Document::new());
+        s.run("document.setText", &json!({"text": "First one.\nSecond one.\nThird one."})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        s.run("review.trackingOptions", &json!({"trackMoves": true})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 1, "off": 0}, "focus": {"block": 2, "off": 0}})).unwrap();
+        s.run("edit.cut", &json!({})).unwrap();
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("edit.paste", &json!({})).unwrap();
+        let k = kinds(&mut s);
+        assert!(k.iter().all(|(k, m)| k.starts_with("move") && m == "move1"), "{k:?}");
     }
 }
