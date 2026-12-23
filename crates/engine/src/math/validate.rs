@@ -6,8 +6,9 @@
 //! an allowlist (plus the user's own definitions), and literals are checked
 //! to contain only numeric characters.
 
-use super::ast::{DefinitionAst, Expr};
+use super::ast::{DefinitionAst, Expr, Span};
 use super::error::MathError;
+use super::parse::located_message;
 
 pub(crate) const MAX_MAXIMA_EXPR_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_DEFINITION_BYTES: usize = 64 * 1024;
@@ -420,13 +421,42 @@ fn validate_number(text: &str) -> Result<(), MathError> {
 
 /// Validate an AST against the expression policy.
 pub(crate) fn validate_ast(expr: &Expr, defined: &[String]) -> Result<(), MathError> {
+    validate_ast_inner(expr, defined, None)
+}
+
+/// Same as [`validate_ast`], but appends line/column and a caret for the
+/// offending node using its source span.
+pub(crate) fn validate_ast_located(expr: &Expr, defined: &[String], source: &str) -> Result<(), MathError> {
+    validate_ast_inner(expr, defined, Some(source))
+}
+
+fn locate(error: MathError, source: Option<&str>, span: Span) -> MathError {
+    let Some(source) = source else { return error };
+    let wrap = |message: String| located_message(source, span, message);
+    match error {
+        MathError::Syntax(m) => MathError::Syntax(wrap(m)),
+        MathError::Limit(m) => MathError::Limit(wrap(m)),
+        MathError::NotAllowed(m) => MathError::NotAllowed(wrap(m)),
+        MathError::Input(m) => MathError::Input(wrap(m)),
+        MathError::Unit(m) => MathError::Unit(wrap(m)),
+        MathError::Solve(m) => MathError::Solve(wrap(m)),
+        MathError::Internal(m) => MathError::Internal(wrap(m)),
+        MathError::Maxima(e) => MathError::Maxima(e),
+    }
+}
+
+fn validate_ast_inner(expr: &Expr, defined: &[String], source: Option<&str>) -> Result<(), MathError> {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match expr {
-            Expr::Number(text) => validate_number(text)?,
-            Expr::Symbol(name) => {
+            Expr::Number { text, .. } => validate_number(text).map_err(|e| locate(e, source, expr.span()))?,
+            Expr::Symbol { name, .. } => {
                 if name_denied(name) {
-                    return Err(MathError::not_allowed(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")));
+                    return Err(locate(
+                        MathError::not_allowed(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")),
+                        source,
+                        expr.span(),
+                    ));
                 }
             }
             Expr::Unary { expr, .. } => work.push(expr),
@@ -434,14 +464,18 @@ pub(crate) fn validate_ast(expr: &Expr, defined: &[String]) -> Result<(), MathEr
                 work.push(left);
                 work.push(right);
             }
-            Expr::Call { name, args } => {
+            Expr::Call { name, args, .. } => {
                 if !maxima_call_allowed(name, defined) {
-                    return Err(MathError::not_allowed(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")));
+                    return Err(locate(
+                        MathError::not_allowed(format!("\"{name}\" is not allowed here (use Maxima command for raw Maxima)")),
+                        source,
+                        expr.span(),
+                    ));
                 }
                 work.extend(args.iter());
             }
-            Expr::List(items) | Expr::Set(items) => work.extend(items.iter()),
-            Expr::Index { target, indices } => {
+            Expr::List { items, .. } | Expr::Set { items, .. } => work.extend(items.iter()),
+            Expr::Index { target, indices, .. } => {
                 work.push(target);
                 work.extend(indices.iter());
             }

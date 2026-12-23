@@ -11,11 +11,13 @@ use serde_json::{Value, json};
 use crate::math::ast::{Expr, RelationOp};
 use crate::math::codegen::{MaximaCommand, render_definition, to_maxima};
 use crate::math::error::MathError;
+pub(crate) use crate::math::notation::dots;
+#[cfg(test)]
+pub(crate) use crate::math::notation::dots_ctx;
 #[cfg(test)]
 pub(crate) use crate::math::notation::split_idents;
-pub(crate) use crate::math::notation::{dots, dots_ctx};
-pub(crate) use crate::math::pipeline::split_top;
 use crate::math::pipeline::{parse_checked, parse_definition, parse_raw_checked, parse_school_checked};
+pub(crate) use crate::math::pipeline::{split_top, split_top_decimal};
 use crate::math::validate::check_history_text;
 #[cfg(test)]
 pub(crate) use crate::math::validate::check_maxima_safe_with;
@@ -295,28 +297,30 @@ pub(crate) fn pick_var(s: &Session, v: &Value, expr: &Expr) -> Result<VarPick, C
             return Ok(VarPick::One(check_var_name(var)?));
         }
     }
-    // Nothing unvalidated may reach Maxima from here. Callers normally
-    // validate first; on failure fall through to the default so the caller's
-    // own validation can report the proper user-facing error.
+    // Nothing unvalidated is inspected. Callers normally validate first; on
+    // failure fall through to the default so the caller's own validation can
+    // report the proper user-facing error. Free variables come straight from
+    // the AST, so no Maxima round trip is needed just to open the picker.
     let ValidatedDefinitions { defs: d, names: defined } = validated_defs(s);
     if validate_ast(expr, &defined).is_err() {
         return Ok(VarPick::One("x".to_string()));
     }
-    if let Some(probe) = expr.expand_plus_minus().ok().and_then(|mut branches| branches.drain(..).next()) {
-        let cmd = MaximaCommand::list_of_vars(probe);
-        if let Ok(r) = batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
-            let inner = r.trim().trim_start_matches('[').trim_end_matches(']');
-            // Only plain names are candidates. listofvars output is data from a
-            // process we started, but it still must not be pasted into generated
-            // code unchecked.
-            let vars: Vec<String> = inner.split(',').map(str::trim).filter(|w| !w.is_empty()).filter_map(|w| check_var_name(w).ok()).collect();
-            if let [one] = vars.as_slice() {
-                return Ok(VarPick::One(one.clone()));
-            }
-            if vars.len() > 1 {
-                return Ok(VarPick::Many(vars));
-            }
-        }
+    let vars: Vec<String> = expr
+        .free_variables()
+        .into_iter()
+        .filter(|v| check_var_name(v).is_ok())
+        .filter(|v| {
+            !d.iter().any(|def| {
+                let lhs = def_lhs(def);
+                !lhs.contains('(') && lhs == v
+            })
+        })
+        .collect();
+    if let [one] = vars.as_slice() {
+        return Ok(VarPick::One(one.clone()));
+    }
+    if vars.len() > 1 {
+        return Ok(VarPick::Many(vars));
     }
     Ok(VarPick::One("x".to_string()))
 }
@@ -1095,7 +1099,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
     if expr_ast.is_inequality() || !expr_ast.is_equation() {
         return Err(MathError::input("Show steps takes one equation; use Calculate for expressions (and solve linear/quadratic equations)").into());
     }
-    let Expr::Relation { op: RelationOp::Eq, left, right } = &expr_ast else {
+    let Expr::Relation { op: RelationOp::Eq, left, right, .. } = &expr_ast else {
         return Err(MathError::input("Show steps takes one equation").into());
     };
     let var = match pick_var(s, v, &expr_ast)? {
@@ -1489,37 +1493,31 @@ fn ligningssystem(s: &mut Session, _: &Value) -> CmdResult {
     }
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let mut eqs = Vec::new();
-    for part in split_top(raw) {
+    for part in split_top_decimal(raw) {
         let parsed = parse_checked(&part, &allowed)?;
         eqs.push(parsed.into_equation());
     }
     if eqs.is_empty() {
         return Err(MathError::input("Select equations like \"x+y=3, 2x-y=0\" first").into());
     }
-    // All variables across the system. Only plain names are accepted: the
-    // list is interpolated into `linsolve`.
+    // All variables across the system come from the AST. Only plain names are
+    // accepted: the list is interpolated into `linsolve`. Defined constants
+    // (e.g. `g := 9.82`) supply values and are not unknowns.
     let mut vars: Vec<String> = Vec::new();
-    let mut last_err: Option<MaximaError> = None;
     for e in &eqs {
-        let cmd = MaximaCommand::list_of_vars(e.clone());
-        match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
-            Ok(r) => {
-                for w in r.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(str::trim).filter(|w| !w.is_empty()) {
-                    if let Ok(w) = check_var_name(w)
-                        && !vars.iter().any(|v| v == &w)
-                    {
-                        vars.push(w);
-                    }
-                }
+        for raw_var in e.free_variables() {
+            let Ok(w) = check_var_name(&raw_var) else { continue };
+            let is_defined_const = d.iter().any(|def| {
+                let lhs = def_lhs(def);
+                !lhs.contains('(') && lhs == w
+            });
+            if !is_defined_const && !vars.iter().any(|v| v == &w) {
+                vars.push(w);
             }
-            Err(e) => last_err = Some(e),
         }
     }
     if vars.is_empty() {
-        return Err(match last_err {
-            Some(error) => MathError::Maxima(error.with_context("Could not solve system")).into(),
-            None => MathError::input("No variables found").into(),
-        });
+        return Err(MathError::input("No variables found").into());
     }
     let cmd = MaximaCommand::linear_solve(eqs, vars);
     match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
@@ -1533,7 +1531,7 @@ fn graense(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
-    let p: Vec<String> = split_top(raw);
+    let p: Vec<String> = split_top_decimal(raw);
     let e_raw = p.first().cloned().unwrap_or_default();
     if e_raw.trim().is_empty() {
         return Err(MathError::input("Select e.g. \"sin(x)/x, x, 0\" first").into());
@@ -1557,7 +1555,7 @@ fn taylor(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let raw = input.trim();
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
-    let p: Vec<String> = split_top(raw);
+    let p: Vec<String> = split_top_decimal(raw);
     let e_raw = p.first().cloned().unwrap_or_default();
     if e_raw.trim().is_empty() {
         return Err(MathError::input("Select e.g. \"exp(x), x, 0, 3\" first").into());
@@ -1586,7 +1584,7 @@ fn taylor(s: &mut Session, _: &Value) -> CmdResult {
 /// Plain numeric list `[1, 2, 3]` → values; symbolic entries return None
 /// so Maxima handles them.
 fn plain_number_list(expr: &Expr) -> Option<Vec<f64>> {
-    let Expr::List(items) = expr else { return None };
+    let Expr::List { items, .. } = expr else { return None };
     if items.is_empty() {
         return None;
     }
@@ -1604,8 +1602,8 @@ fn plain_number_list(expr: &Expr) -> Option<Vec<f64>> {
 
 fn number_text(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Number(text) => Some(text.clone()),
-        Expr::Unary { op: crate::math::ast::UnaryOp::Neg, expr } => number_text(expr).map(|t| format!("-{t}")),
+        Expr::Number { text, .. } => Some(text.clone()),
+        Expr::Unary { op: crate::math::ast::UnaryOp::Neg, expr, .. } => number_text(expr).map(|t| format!("-{t}")),
         _ => None,
     }
 }
@@ -2186,10 +2184,31 @@ mod tests {
     }
 
     #[test]
+    fn pick_var_uses_ast_free_variables_without_maxima() {
+        let session = s();
+        let expr = parse_checked("2*x + y", &[]).expect("parse");
+        match pick_var(&session, &json!({}), &expr).unwrap() {
+            VarPick::Many(vars) => assert_eq!(vars, vec!["x".to_string(), "y".to_string()]),
+            VarPick::One(var) => panic!("expected both variables, got {var}"),
+        }
+        match pick_var(&session, &json!({"var": "y"}), &expr).unwrap() {
+            VarPick::One(var) => assert_eq!(var, "y"),
+            VarPick::Many(vars) => panic!("explicit var won: {vars:?}"),
+        }
+        let mut defined = s();
+        run(&mut defined, "math.define", json!({"name": "a", "value": "5"}));
+        let expr = parse_checked("a*x + 2", &["a".to_string()]).expect("parse");
+        match pick_var(&defined, &json!({}), &expr).unwrap() {
+            VarPick::One(var) => assert_eq!(var, "x", "defined constants are not variables"),
+            VarPick::Many(vars) => panic!("expected only x, got {vars:?}"),
+        }
+    }
+
+    #[test]
     fn pick_var_gates_the_probe_before_maxima() {
-        // Second layer of the math.graf fix: even if a future caller skips
-        // its own validation, pick_var must not run listofvars() on raw
-        // text. With Maxima installed this also proves no shell side effect.
+        // pick_var reads free variables directly from the AST and never
+        // sends raw text to Maxima. A hostile call node must therefore have
+        // no shell side effect.
         let pwned = std::env::temp_dir().join(format!("wordcraft-maxima-pickvar-regression-{}", std::process::id()));
         let path = pwned.to_string_lossy();
         let s = s();
@@ -2206,10 +2225,9 @@ mod tests {
         let mut s = s();
         let err = s.run("math.graf", &json!({"spec": "x^2, -5, 5", "var": "x), system(\"touch /tmp/opencode/pwned\")"})).unwrap_err();
         assert!(err.to_string().contains("variable"), "{err}");
-        // The spec itself is interpolated into listofvars() by pick_var
-        // (mathgraf's probe), before the per-curve check in graf(): it must
-        // be rejected there, with no shell side effect, in both the
-        // {"spec"} and the marked-selection path.
+        // The spec is parsed and validated before any Maxima call, with no
+        // shell side effect, in both the {"spec"} and the marked-selection
+        // path.
         let pwned = std::env::temp_dir().join(format!("wordcraft-maxima-graph-regression-{}", std::process::id()));
         let path = pwned.to_string_lossy();
         let spec = format!("x),system(\"touch {path}\"),(x");
@@ -2630,7 +2648,7 @@ mod tests {
     #[test]
     #[ignore]
     fn multi_var_opens_picker_not_x() {
-        // Needs Maxima (listofvars). User equation with two variables.
+        // AST free-variable analysis finds x and y before any Maxima solve.
         let mut s = s();
         select_all(&mut s, "x+y=3");
         run(&mut s, "math.isoler", json!({}));
@@ -2714,6 +2732,28 @@ mod tests {
         select_all(&mut s, "sin(x)/x, x, 0");
         run(&mut s, "math.graense", json!({}));
         assert!(text(&s).contains('='));
+    }
+
+    #[test]
+    #[ignore]
+    fn commands_split_decimal_commas_correctly() {
+        let mut limit = s();
+        select_all(&mut limit, "sin(x)/x, x, 0,5");
+        run(&mut limit, "math.graense", json!({}));
+        let out = text(&limit);
+        assert!(out.contains("0.9588"), "limit at 0.5, got {out}");
+
+        let mut system = s();
+        select_all(&mut system, "x+y=3, x-y=0,5");
+        run(&mut system, "math.ligningssystem", json!({}));
+        let out = text(&system);
+        assert!(out.contains("7/4") && out.contains("5/4"), "system with 0.5, got {out}");
+
+        let mut taylor = s();
+        select_all(&mut taylor, "sin(x), x, 0,5, 2");
+        run(&mut taylor, "math.taylor", json!({}));
+        let out = text(&taylor);
+        assert!(out.contains("sin(1/2)") && out.contains("cos(1/2)") && out.contains("(x-0.5)"), "taylor at 0.5, got {out}");
     }
 
     #[test]

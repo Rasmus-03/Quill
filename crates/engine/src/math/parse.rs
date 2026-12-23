@@ -2,15 +2,14 @@
 //!
 //! The parser is deliberately independent of Maxima and of the security
 //! policy. Unicode mathematical notation (`π`, radicals, superscripts,
-//! degrees, comparison signs and operators) is lexed directly into tokens
-//! and built into AST nodes. Danish school notation is handled before the
-//! parser where it changes token boundaries. Validation checks names and
-//! functions, and code generation writes Maxima. Syntax errors use the same
-//! user-facing wording for forbidden characters as the rest of the math
-//! commands.
+//! degrees, comparison signs and operators), Danish decimal commas and
+//! implicit multiplication are lexed/parsed directly. This keeps AST source
+//! spans in the user's original bytes instead of a rewritten string.
+//! Validation checks names and functions, and code generation writes Maxima.
 
-use super::ast::{BinaryOp, Expr, RelationOp, UnaryOp};
+use super::ast::{BinaryOp, Expr, RelationOp, Span, UnaryOp};
 use super::error::MathError;
+use super::notation::{is_func, is_unary_function};
 
 /// Bound recursion in the parser so a hostile deeply nested document cannot
 /// overflow the engine stack. Long flat sums still work because they are
@@ -31,7 +30,7 @@ enum SuperscriptSign {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
+enum TokenKind {
     Number(String),
     Ident(String),
     Plus,
@@ -60,8 +59,43 @@ enum Token {
     Eof,
 }
 
-fn illegal_char(c: char) -> MathError {
-    MathError::not_allowed(format!("\"{c}\" is not allowed in a calculation (use Maxima command for raw Maxima)"))
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    kind: TokenKind,
+    span: Span,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParseMode<'a> {
+    /// Raw Maxima syntax: every `name(` is a call (then validation decides).
+    raw: bool,
+    /// School notation: letter runs such as `ac` split into `a*c` and `pi`
+    /// becomes `%pi`, unless a safe/defined function name keeps them whole.
+    school: bool,
+    defined: &'a [String],
+}
+
+/// Add a line/column and caret marker for `span` to an error message.
+pub(crate) fn located_message(source: &str, span: Span, message: impl AsRef<str>) -> String {
+    let len = source.len();
+    let start = span.start.min(len);
+    let end = span.end.min(len).max(start);
+    let before = &source[..start];
+    let line_no = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let column = source[line_start..start].chars().count() + 1;
+    let line_end = source[line_start..].find('\n').map(|i| line_start + i).unwrap_or(len);
+    let line = &source[line_start..line_end];
+    let caret_len = source[start..end].chars().count().max(1);
+    format!("{} (line {}, column {})\n{}\n{}{}", message.as_ref(), line_no, column, line, " ".repeat(column.saturating_sub(1)), "^".repeat(caret_len))
+}
+
+pub(crate) fn syntax_at(source: &str, span: Span, message: impl AsRef<str>) -> MathError {
+    MathError::syntax(located_message(source, span, message))
+}
+
+fn illegal_char(source: &str, span: Span, c: char) -> MathError {
+    MathError::not_allowed(located_message(source, span, format!("\"{c}\" is not allowed in a calculation (use Maxima command for raw Maxima)")))
 }
 
 fn superscript_char(c: char) -> Option<char> {
@@ -93,7 +127,7 @@ fn superscript_expr(text: &str) -> Result<Expr, MathError> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(MathError::syntax("Could not parse the expression: invalid superscript"));
     }
-    let number = Expr::Number(digits.to_string());
+    let number = Expr::number(digits);
     match sign {
         Some(SuperscriptSign::Minus) => Ok(Expr::unary(UnaryOp::Neg, number)),
         Some(SuperscriptSign::Plus) => Ok(Expr::unary(UnaryOp::Pos, number)),
@@ -109,11 +143,28 @@ fn radical(kind: Radical, inner: Expr) -> Expr {
     }
 }
 
-fn lex(source: &str) -> Result<Vec<Token>, MathError> {
+#[derive(Clone, Copy)]
+enum Delim {
+    /// Parentheses allow a decimal comma when the call is a known unary
+    /// function or the parentheses only group/multiply.
+    Paren(bool),
+    /// Lists/sets use commas as separators, never decimal commas.
+    Bracket,
+}
+
+fn lex(source: &str, mode: ParseMode<'_>) -> Result<Vec<Token>, MathError> {
     let chars: Vec<char> = source.chars().collect();
-    let mut out = Vec::new();
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    let mut byte = 0usize;
+    for &c in &chars {
+        offsets.push(byte);
+        byte += c.len_utf8();
+    }
+    offsets.push(byte);
+    let span = |start: usize, end: usize| Span::new(offsets[start.min(chars.len())], offsets[end.min(chars.len())]);
+    let mut out: Vec<Token> = Vec::new();
     let mut i = 0;
-    let mut depth = 0usize;
+    let mut stack: Vec<Delim> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         if c.is_whitespace() {
@@ -121,9 +172,14 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
             continue;
         }
         if c == '/' && chars.get(i + 1) == Some(&'*') {
-            return Err(MathError::not_allowed("Comments are not allowed in a calculation (use Maxima command for raw Maxima)"));
+            return Err(MathError::not_allowed(located_message(
+                source,
+                span(i, i + 2),
+                "Comments are not allowed in a calculation (use Maxima command for raw Maxima)",
+            )));
         }
         if let Some(first) = superscript_char(c) {
+            let start = i;
             let mut digits = String::new();
             digits.push(first);
             i += 1;
@@ -135,30 +191,36 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
                     break;
                 }
             }
-            out.push(Token::Superscript(digits));
+            out.push(Token { kind: TokenKind::Superscript(digits), span: span(start, i) });
             continue;
         }
         let unicode = match c {
-            '\u{2212}' => Some(Token::Minus),
-            '\u{00d7}' | '\u{00b7}' | '\u{22c5}' => Some(Token::Star),
-            '\u{00f7}' => Some(Token::Slash),
-            '\u{2264}' => Some(Token::Le),
-            '\u{2265}' => Some(Token::Ge),
-            '\u{2260}' => Some(Token::Ne),
-            '\u{221a}' => Some(Token::Radical(Radical::Square)),
-            '\u{221b}' => Some(Token::Radical(Radical::Cube)),
-            '\u{221c}' => Some(Token::Radical(Radical::Fourth)),
-            '\u{00b0}' => Some(Token::Degree),
-            '\u{221e}' => Some(Token::Ident("inf".to_string())),
-            '\u{03c0}' => Some(Token::Ident("%pi".to_string())),
+            '\u{2212}' => Some(TokenKind::Minus),
+            '\u{00d7}' | '\u{00b7}' | '\u{22c5}' => Some(TokenKind::Star),
+            '\u{00f7}' => Some(TokenKind::Slash),
+            '\u{2264}' => Some(TokenKind::Le),
+            '\u{2265}' => Some(TokenKind::Ge),
+            '\u{2260}' => Some(TokenKind::Ne),
+            '\u{221a}' => Some(TokenKind::Radical(Radical::Square)),
+            '\u{221b}' => Some(TokenKind::Radical(Radical::Cube)),
+            '\u{221c}' => Some(TokenKind::Radical(Radical::Fourth)),
+            '\u{00b0}' => Some(TokenKind::Degree),
+            '\u{221e}' => Some(TokenKind::Ident("inf".to_string())),
+            '\u{03c0}' => Some(TokenKind::Ident("%pi".to_string())),
             _ => None,
         };
-        if let Some(token) = unicode {
-            out.push(token);
+        if let Some(kind) = unicode {
+            out.push(Token { kind, span: span(i, i + 1) });
             i += 1;
             continue;
         }
         if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit())) {
+            let start = i;
+            let decimal_comma = match stack.last() {
+                None => true,
+                Some(Delim::Paren(decimal_ok)) => *decimal_ok,
+                Some(Delim::Bracket) => false,
+            };
             let mut text = String::new();
             let mut seen_dot = false;
             while i < chars.len() {
@@ -166,7 +228,7 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
                 if ch.is_ascii_digit() {
                     text.push(ch);
                     i += 1;
-                } else if !seen_dot && (ch == '.' || (ch == ',' && depth == 0 && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))) {
+                } else if !seen_dot && (ch == '.' || (ch == ',' && decimal_comma && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))) {
                     seen_dot = true;
                     text.push('.');
                     i += 1;
@@ -188,10 +250,11 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
                     i = j;
                 }
             }
-            out.push(Token::Number(text));
+            out.push(Token { kind: TokenKind::Number(text), span: span(start, i) });
             continue;
         }
         if c.is_alphabetic() || c == '_' || (c == '%' && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_')) {
+            let start = i;
             let mut name = String::new();
             if c == '%' {
                 name.push('%');
@@ -199,7 +262,7 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
             }
             let first = chars[i];
             if !(first.is_alphabetic() || first == '_') {
-                return Err(illegal_char(c));
+                return Err(illegal_char(source, span(start, i + 1), c));
             }
             name.push(first);
             i += 1;
@@ -208,74 +271,111 @@ fn lex(source: &str) -> Result<Vec<Token>, MathError> {
                 name.push(chars[i]);
                 i += 1;
             }
-            out.push(Token::Ident(name));
+            let name_span = span(start, i);
+            let protected = is_func(&name) || mode.defined.iter().any(|d| d == &name);
+            if mode.school {
+                if name == "pi" {
+                    out.push(Token { kind: TokenKind::Ident("%pi".to_string()), span: name_span });
+                } else if protected || !name.chars().all(|ch| ch.is_ascii_alphabetic()) || name.chars().count() <= 1 {
+                    out.push(Token { kind: TokenKind::Ident(name), span: name_span });
+                } else {
+                    for (offset, ch) in chars[start..i].iter().enumerate() {
+                        let at = start + offset;
+                        out.push(Token { kind: TokenKind::Ident(ch.to_string()), span: span(at, at + 1) });
+                    }
+                }
+            } else {
+                out.push(Token { kind: TokenKind::Ident(name), span: name_span });
+            }
             continue;
         }
-        let token = match c {
-            '+' => Token::Plus,
-            '-' => Token::Minus,
-            '*' => Token::Star,
-            '/' => Token::Slash,
-            '^' => Token::Caret,
+        let start = i;
+        let kind = match c {
+            '+' => TokenKind::Plus,
+            '-' => TokenKind::Minus,
+            '*' => TokenKind::Star,
+            '/' => TokenKind::Slash,
+            '^' => TokenKind::Caret,
             '!' if chars.get(i + 1) == Some(&'=') => {
                 i += 1;
-                Token::Ne
+                TokenKind::Ne
             }
-            '!' => Token::Bang,
-            '=' => Token::Eq,
-            '#' => Token::Ne,
+            '!' => TokenKind::Bang,
+            '=' => TokenKind::Eq,
+            '#' => TokenKind::Ne,
             '<' if chars.get(i + 1) == Some(&'=') => {
                 i += 1;
-                Token::Le
+                TokenKind::Le
             }
-            '<' => Token::Lt,
+            '<' => TokenKind::Lt,
             '>' if chars.get(i + 1) == Some(&'=') => {
                 i += 1;
-                Token::Ge
+                TokenKind::Ge
             }
-            '>' => Token::Gt,
-            '\u{00b1}' => Token::PlusMinus,
+            '>' => TokenKind::Gt,
+            '\u{00b1}' => TokenKind::PlusMinus,
             '(' => {
-                depth += 1;
-                Token::LParen
+                // Raw Maxima calls keep commas as argument separators
+                // (`log(8,2)` has two arguments). Checked notation treats a
+                // numeric comma in a known unary call as Danish decimal.
+                let in_raw_call = mode.raw && matches!(out.last(), Some(Token { kind: TokenKind::Ident(_), .. }));
+                let decimal_ok = if in_raw_call {
+                    false
+                } else {
+                    match out.last() {
+                        Some(Token { kind: TokenKind::Ident(name), .. }) => is_unary_function(name),
+                        _ => true,
+                    }
+                };
+                stack.push(Delim::Paren(decimal_ok));
+                TokenKind::LParen
             }
             ')' => {
-                depth = depth.saturating_sub(1);
-                Token::RParen
+                if matches!(stack.last(), Some(Delim::Paren(_))) {
+                    stack.pop();
+                }
+                TokenKind::RParen
             }
             '[' => {
-                depth += 1;
-                Token::LBracket
+                stack.push(Delim::Bracket);
+                TokenKind::LBracket
             }
             ']' => {
-                depth = depth.saturating_sub(1);
-                Token::RBracket
+                if matches!(stack.last(), Some(Delim::Bracket)) {
+                    stack.pop();
+                }
+                TokenKind::RBracket
             }
             '{' => {
-                depth += 1;
-                Token::LBrace
+                stack.push(Delim::Bracket);
+                TokenKind::LBrace
             }
             '}' => {
-                depth = depth.saturating_sub(1);
-                Token::RBrace
+                if matches!(stack.last(), Some(Delim::Bracket)) {
+                    stack.pop();
+                }
+                TokenKind::RBrace
             }
-            ',' => Token::Comma,
-            other => return Err(illegal_char(other)),
+            ',' => TokenKind::Comma,
+            other => return Err(illegal_char(source, span(start, start + 1), other)),
         };
-        out.push(token);
+        out.push(Token { kind, span: span(start, i + 1) });
         i += 1;
     }
-    out.push(Token::Eof);
+    out.push(Token { kind: TokenKind::Eof, span: Span::new(source.len(), source.len()) });
     Ok(out)
 }
 
-struct Parser {
+struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
+    source: &'a str,
+    mode: ParseMode<'a>,
+    eof: Token,
 }
 
-impl Parser {
+impl<'a> Parser<'a> {
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, MathError>) -> Result<T, MathError> {
         if self.depth >= MAX_PARSE_DEPTH {
             return Err(MathError::limit("The expression is nested too deeply"));
@@ -287,62 +387,86 @@ impl Parser {
     }
 
     fn peek(&self) -> &Token {
-        self.tokens.get(self.pos).unwrap_or(&Token::Eof)
+        self.tokens.get(self.pos).unwrap_or(&self.eof)
+    }
+
+    fn peek_kind(&self) -> TokenKind {
+        self.peek().kind.clone()
+    }
+
+    fn current_span(&self) -> Span {
+        self.peek().span
     }
 
     fn advance(&mut self) -> Token {
         let token = self.peek().clone();
-        if self.pos < self.tokens.len() {
+        if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
         token
     }
 
-    fn take(&mut self, expected: &Token, what: &str) -> Result<(), MathError> {
-        if self.peek() == expected {
-            self.advance();
-            Ok(())
+    fn syntax_here(&self, message: impl AsRef<str>) -> MathError {
+        syntax_at(self.source, self.current_span(), message)
+    }
+
+    fn take(&mut self, expected: TokenKind, what: &str) -> Result<Token, MathError> {
+        if self.peek_kind() == expected {
+            Ok(self.advance())
         } else {
-            Err(MathError::syntax(format!("Could not parse the expression: expected {what}")))
+            Err(self.syntax_here(format!("Could not parse the expression: expected {what}")))
         }
     }
 
+    fn ident_is_call(&self, name: &str) -> bool {
+        if self.mode.raw || is_func(name) || self.mode.defined.iter().any(|d| d == name) {
+            return true;
+        }
+        // Match the old school normalization: a lone letter (`x(x+1)`) or a
+        // digit-ending name (`x2(y)`) before `(` is implicit multiplication;
+        // any other unknown multi-letter name stays a call and validation
+        // rejects it (`foo(x)`).
+        !(name.chars().count() == 1 || name.ends_with(|c: char| c.is_ascii_digit()))
+    }
+
     fn parse_all(&mut self) -> Result<Expr, MathError> {
-        if matches!(self.peek(), Token::Eof) {
+        if matches!(self.peek_kind(), TokenKind::Eof) {
             return Err(MathError::input("The expression is empty"));
         }
         let expr = self.parse_relation()?;
-        if !matches!(self.peek(), Token::Eof) {
-            return Err(MathError::syntax("Could not parse the expression: unexpected trailing input"));
+        if !matches!(self.peek_kind(), TokenKind::Eof) {
+            return Err(self.syntax_here("Could not parse the expression: unexpected trailing input"));
         }
         Ok(expr)
     }
 
     fn parse_relation(&mut self) -> Result<Expr, MathError> {
         let left = self.parse_pm()?;
-        let op = match self.peek() {
-            Token::Eq => Some(RelationOp::Eq),
-            Token::Ne => Some(RelationOp::Ne),
-            Token::Lt => Some(RelationOp::Lt),
-            Token::Le => Some(RelationOp::Le),
-            Token::Gt => Some(RelationOp::Gt),
-            Token::Ge => Some(RelationOp::Ge),
+        let op = match self.peek_kind() {
+            TokenKind::Eq => Some(RelationOp::Eq),
+            TokenKind::Ne => Some(RelationOp::Ne),
+            TokenKind::Lt => Some(RelationOp::Lt),
+            TokenKind::Le => Some(RelationOp::Le),
+            TokenKind::Gt => Some(RelationOp::Gt),
+            TokenKind::Ge => Some(RelationOp::Ge),
             _ => None,
         };
         if let Some(op) = op {
             self.advance();
             let right = self.parse_pm()?;
-            return Ok(Expr::relation(op, left, right));
+            let span = left.span().join(right.span());
+            return Ok(Expr::relation(op, left, right).with_span(span));
         }
         Ok(left)
     }
 
     fn parse_pm(&mut self) -> Result<Expr, MathError> {
         let mut left = self.parse_add()?;
-        while matches!(self.peek(), Token::PlusMinus) {
+        while matches!(self.peek_kind(), TokenKind::PlusMinus) {
             self.advance();
             let right = self.parse_add()?;
-            left = Expr::binary(BinaryOp::PlusMinus, left, right);
+            let span = left.span().join(right.span());
+            left = Expr::binary(BinaryOp::PlusMinus, left, right).with_span(span);
         }
         Ok(left)
     }
@@ -350,14 +474,15 @@ impl Parser {
     fn parse_add(&mut self) -> Result<Expr, MathError> {
         let mut left = self.parse_mul()?;
         loop {
-            let op = match self.peek() {
-                Token::Plus => BinaryOp::Add,
-                Token::Minus => BinaryOp::Sub,
+            let op = match self.peek_kind() {
+                TokenKind::Plus => BinaryOp::Add,
+                TokenKind::Minus => BinaryOp::Sub,
                 _ => break,
             };
             self.advance();
             let right = self.parse_mul()?;
-            left = Expr::binary(op, left, right);
+            let span = left.span().join(right.span());
+            left = Expr::binary(op, left, right).with_span(span);
         }
         Ok(left)
     }
@@ -365,35 +490,38 @@ impl Parser {
     fn parse_mul(&mut self) -> Result<Expr, MathError> {
         let mut left = self.parse_unary()?;
         loop {
-            let op = match self.peek() {
-                Token::Star => {
+            let op = match self.peek_kind() {
+                TokenKind::Star => {
                     self.advance();
                     BinaryOp::Mul
                 }
-                Token::Slash => {
+                TokenKind::Slash => {
                     self.advance();
                     BinaryOp::Div
                 }
-                Token::Ident(_) | Token::LParen | Token::LBracket | Token::LBrace | Token::Radical(_) => BinaryOp::Mul,
+                TokenKind::Ident(_) | TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Radical(_) => BinaryOp::Mul,
                 _ => break,
             };
             let right = self.parse_unary()?;
-            left = Expr::binary(op, left, right);
+            let span = left.span().join(right.span());
+            left = Expr::binary(op, left, right).with_span(span);
         }
         Ok(left)
     }
 
     fn parse_unary(&mut self) -> Result<Expr, MathError> {
-        match self.peek() {
-            Token::Minus => {
-                self.advance();
+        match self.peek_kind() {
+            TokenKind::Minus => {
+                let op = self.advance();
                 let expr = self.nested(Self::parse_unary)?;
-                Ok(Expr::unary(UnaryOp::Neg, expr))
+                let span = op.span.join(expr.span());
+                Ok(Expr::unary(UnaryOp::Neg, expr).with_span(span))
             }
-            Token::Plus => {
-                self.advance();
+            TokenKind::Plus => {
+                let op = self.advance();
                 let expr = self.nested(Self::parse_unary)?;
-                Ok(Expr::unary(UnaryOp::Pos, expr))
+                let span = op.span.join(expr.span());
+                Ok(Expr::unary(UnaryOp::Pos, expr).with_span(span))
             }
             _ => self.parse_power(),
         }
@@ -401,13 +529,14 @@ impl Parser {
 
     fn parse_power(&mut self) -> Result<Expr, MathError> {
         let base = self.parse_postfix()?;
-        match self.peek() {
-            Token::Caret => {
+        match self.peek_kind() {
+            TokenKind::Caret => {
                 self.advance();
                 let exponent = self.nested(Self::parse_unary)?;
-                Ok(Expr::binary(BinaryOp::Pow, base, exponent))
+                let span = base.span().join(exponent.span());
+                Ok(Expr::binary(BinaryOp::Pow, base, exponent).with_span(span))
             }
-            Token::Superscript(_) => {
+            TokenKind::Superscript(_) => {
                 let exponent = self.parse_superscript_tail()?;
                 self.parse_power_chain(base, exponent)
             }
@@ -419,29 +548,33 @@ impl Parser {
     /// right-associative and agree with the ASCII caret form.
     fn parse_power_chain(&mut self, base: Expr, mut exponent: Expr) -> Result<Expr, MathError> {
         loop {
-            match self.peek() {
-                Token::Caret => {
+            match self.peek_kind() {
+                TokenKind::Caret => {
                     self.advance();
                     let right = self.nested(Self::parse_unary)?;
-                    exponent = Expr::binary(BinaryOp::Pow, exponent, right);
+                    let span = exponent.span().join(right.span());
+                    exponent = Expr::binary(BinaryOp::Pow, exponent, right).with_span(span);
                     break;
                 }
-                Token::Superscript(_) => {
+                TokenKind::Superscript(_) => {
                     let right = self.parse_superscript_tail()?;
-                    exponent = Expr::binary(BinaryOp::Pow, exponent, right);
+                    let span = exponent.span().join(right.span());
+                    exponent = Expr::binary(BinaryOp::Pow, exponent, right).with_span(span);
                 }
                 _ => break,
             }
         }
-        Ok(Expr::binary(BinaryOp::Pow, base, exponent))
+        let span = base.span().join(exponent.span());
+        Ok(Expr::binary(BinaryOp::Pow, base, exponent).with_span(span))
     }
 
     fn parse_superscript_tail(&mut self) -> Result<Expr, MathError> {
-        let text = match self.advance() {
-            Token::Superscript(text) => text,
+        let token = self.advance();
+        let text = match token.kind {
+            TokenKind::Superscript(text) => text,
             _ => return Err(MathError::internal("Could not parse the expression: expected a superscript")),
         };
-        let exponent = superscript_expr(&text)?;
+        let exponent = superscript_expr(&text)?.with_span(token.span);
         self.parse_postfix_tail(exponent)
     }
 
@@ -452,20 +585,26 @@ impl Parser {
 
     fn parse_postfix_tail(&mut self, mut expr: Expr) -> Result<Expr, MathError> {
         loop {
-            match self.peek() {
-                Token::Bang => {
-                    self.advance();
-                    expr = Expr::unary(UnaryOp::Factorial, expr);
+            match self.peek_kind() {
+                TokenKind::Bang => {
+                    let token = self.advance();
+                    let span = expr.span().join(token.span);
+                    expr = Expr::unary(UnaryOp::Factorial, expr).with_span(span);
                 }
-                Token::LBracket => {
-                    self.advance();
-                    let indices = self.nested(|p| p.parse_items(Token::RBracket, "a closing ]"))?;
-                    expr = Expr::Index { target: Box::new(expr), indices };
+                TokenKind::LBracket => {
+                    let open = self.advance();
+                    let (indices, close_span) = self.nested(|p| p.parse_items(TokenKind::RBracket, "a closing ]"))?;
+                    let span = expr.span().join(close_span);
+                    // Keep the opening bracket in the span when the target
+                    // itself has no span (synthesized node).
+                    let span = if span.start == expr.span().start { open.span.join(span) } else { span };
+                    expr = Expr::Index { target: Box::new(expr), indices, span };
                 }
-                Token::Degree => {
-                    self.advance();
-                    let scaled = Expr::binary(BinaryOp::Mul, expr, Expr::symbol("%pi"));
-                    expr = Expr::binary(BinaryOp::Div, scaled, Expr::number("180"));
+                TokenKind::Degree => {
+                    let token = self.advance();
+                    let span = expr.span().join(token.span);
+                    let scaled = Expr::binary(BinaryOp::Mul, expr, Expr::symbol("%pi")).with_span(span);
+                    expr = Expr::binary(BinaryOp::Div, scaled, Expr::number("180")).with_span(span);
                 }
                 _ => break,
             }
@@ -473,61 +612,77 @@ impl Parser {
         Ok(expr)
     }
 
-    fn parse_items(&mut self, closing: Token, what: &str) -> Result<Vec<Expr>, MathError> {
+    fn parse_items(&mut self, closing: TokenKind, what: &str) -> Result<(Vec<Expr>, Span), MathError> {
         let mut items = Vec::new();
-        if self.peek() == &closing {
-            self.advance();
-            return Ok(items);
+        if self.peek_kind() == closing {
+            let close = self.advance();
+            return Ok((items, close.span));
         }
         loop {
             items.push(self.parse_relation()?);
-            if self.peek() == &Token::Comma {
+            if matches!(self.peek_kind(), TokenKind::Comma) {
                 self.advance();
                 continue;
             }
-            self.take(&closing, what)?;
-            return Ok(items);
+            let close = self.take(closing.clone(), what)?;
+            return Ok((items, close.span));
         }
     }
 
     fn parse_primary(&mut self) -> Result<Expr, MathError> {
-        match self.advance() {
-            Token::Number(text) => Ok(Expr::Number(text)),
-            Token::Ident(name) => {
-                if name != "%pi" && matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    let args = self.nested(|p| p.parse_items(Token::RParen, "a closing )"))?;
-                    Ok(Expr::call(name, args))
+        let token = self.advance();
+        match token.kind {
+            TokenKind::Number(text) => Ok(Expr::Number { text, span: token.span }),
+            TokenKind::Ident(name) => {
+                if name != "%pi" && matches!(self.peek_kind(), TokenKind::LParen) && self.ident_is_call(&name) {
+                    let _open = self.advance();
+                    let (args, close_span) = self.nested(|p| p.parse_items(TokenKind::RParen, "a closing )"))?;
+                    Ok(Expr::Call { name, args, span: token.span.join(close_span) })
                 } else {
-                    Ok(Expr::Symbol(name))
+                    Ok(Expr::Symbol { name, span: token.span })
                 }
             }
-            Token::Radical(kind) => self.nested(|p| {
-                let inner = p.parse_primary()?;
-                Ok(radical(kind, inner))
-            }),
-            Token::LParen => self.nested(|p| {
-                let expr = p.parse_relation()?;
-                p.take(&Token::RParen, "a closing )")?;
-                Ok(expr)
-            }),
-            Token::LBracket => self.nested(|p| {
-                let items = p.parse_items(Token::RBracket, "a closing ]")?;
-                Ok(Expr::List(items))
-            }),
-            Token::LBrace => self.nested(|p| {
-                let items = p.parse_items(Token::RBrace, "a closing }")?;
-                Ok(Expr::Set(items))
-            }),
-            _ => Err(MathError::syntax("Could not parse the expression: expected a number, name or opening bracket")),
+            TokenKind::Radical(kind) => {
+                let inner = self.nested(Self::parse_primary)?;
+                let span = token.span.join(inner.span());
+                Ok(radical(kind, inner).with_span(span))
+            }
+            TokenKind::LParen => {
+                let (expr, close_span) = self.nested(|p| {
+                    let expr = p.parse_relation()?;
+                    let close = p.take(TokenKind::RParen, "a closing )")?;
+                    Ok((expr, close.span))
+                })?;
+                Ok(expr.with_span(token.span.join(close_span)))
+            }
+            TokenKind::LBracket => {
+                let (items, close_span) = self.nested(|p| p.parse_items(TokenKind::RBracket, "a closing ]"))?;
+                Ok(Expr::List { items, span: token.span.join(close_span) })
+            }
+            TokenKind::LBrace => {
+                let (items, close_span) = self.nested(|p| p.parse_items(TokenKind::RBrace, "a closing }"))?;
+                Ok(Expr::Set { items, span: token.span.join(close_span) })
+            }
+            _ => Err(syntax_at(self.source, token.span, "Could not parse the expression: expected a number, name or opening bracket")),
         }
     }
 }
 
-/// Parse a mathematical expression into an AST.
+/// Parse a mathematical expression in raw Maxima syntax into an AST.
 pub(crate) fn parse_expression(source: &str) -> Result<Expr, MathError> {
-    let tokens = lex(source)?;
-    let mut parser = Parser { tokens, pos: 0, depth: 0 };
+    parse_with_mode(source, ParseMode { raw: true, school: false, defined: &[] })
+}
+
+/// Parse checked notation directly from the user's input, preserving source
+/// spans. `school` enables WordMat-style letter splitting (`ac` → `a*c`).
+pub(crate) fn parse_notation(source: &str, defined: &[String], school: bool) -> Result<Expr, MathError> {
+    parse_with_mode(source, ParseMode { raw: false, school, defined })
+}
+
+fn parse_with_mode(source: &str, mode: ParseMode<'_>) -> Result<Expr, MathError> {
+    let tokens = lex(source, mode)?;
+    let eof = Token { kind: TokenKind::Eof, span: Span::new(source.len(), source.len()) };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, source, mode, eof };
     parser.parse_all()
 }
 
@@ -557,11 +712,14 @@ mod tests {
             parse("matrix([1,2],[3,4])"),
             Expr::call(
                 "matrix",
-                vec![Expr::List(vec![Expr::number("1"), Expr::number("2")]), Expr::List(vec![Expr::number("3"), Expr::number("4")])]
+                vec![Expr::list(vec![Expr::number("1"), Expr::number("2")]), Expr::list(vec![Expr::number("3"), Expr::number("4")])]
             )
         );
-        assert_eq!(parse("m[1,2]"), Expr::Index { target: Box::new(Expr::symbol("m")), indices: vec![Expr::number("1"), Expr::number("2")] });
-        assert_eq!(parse("{1,2}"), Expr::Set(vec![Expr::number("1"), Expr::number("2")]));
+        assert_eq!(
+            parse("m[1,2]"),
+            Expr::Index { target: Box::new(Expr::symbol("m")), indices: vec![Expr::number("1"), Expr::number("2")], span: Span::default() }
+        );
+        assert_eq!(parse("{1,2}"), Expr::set(vec![Expr::number("1"), Expr::number("2")]));
     }
 
     #[test]
@@ -631,6 +789,67 @@ mod tests {
     fn rejects_forbidden_characters_and_comments() {
         for bad in ["x; 1", "x : 1", "x$", "\"id\"", "x\\y", "x /* note */ + 1"] {
             assert!(parse_expression(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tracks_source_spans_for_each_node() {
+        let source = "3x + 2(x+1)";
+        let expr = parse(source);
+        assert_eq!(expr.span(), Span::new(0, source.len()));
+        let Expr::Binary { op: BinaryOp::Add, left, right, span } = &expr else { panic!("expected sum") };
+        assert_eq!(*span, Span::new(0, source.len()));
+        assert_eq!(left.span(), Span::new(0, 2));
+        assert_eq!(right.span(), Span::new(5, 11));
+        assert_eq!(&source[left.span().start..left.span().end], "3x");
+        assert_eq!(&source[right.span().start..right.span().end], "2(x+1)");
+    }
+
+    #[test]
+    fn parses_danish_decimal_commas_in_unary_calls_and_groups() {
+        let maxima = |source: &str| crate::math::codegen::to_maxima(&parse_notation(source, &[], false).expect(source));
+        assert_eq!(maxima("sin(1,5)"), "sin(1.5)");
+        assert_eq!(maxima("sqrt(2,5) + cos(0,5)"), "sqrt(2.5) + cos(0.5)");
+        assert_eq!(maxima("(1,5)*x"), "1.5*x");
+        assert_eq!(maxima("expand((x+y)^5,2,3)"), "expand((x + y)^5,2,3)");
+        assert_eq!(maxima("charpoly(M,2,5)"), "charpoly(M,2,5)");
+        // Raw Maxima calls keep commas as argument separators.
+        assert_eq!(parse("f(2,5)"), Expr::call("f", vec![Expr::number("2"), Expr::number("5")]));
+        assert_eq!(parse("log(8,2)"), Expr::call("log", vec![Expr::number("8"), Expr::number("2")]));
+        // Lists and sets always use commas as separators.
+        assert_eq!(parse_notation("[1,5]", &[], false).expect("list"), Expr::list(vec![Expr::number("1"), Expr::number("5")]));
+        assert_eq!(
+            parse_notation("f(2,5)", &["f".to_string()], false).expect("user call"),
+            Expr::call("f", vec![Expr::number("2"), Expr::number("5")])
+        );
+    }
+
+    #[test]
+    fn syntax_errors_show_line_column_and_caret() {
+        let err = parse_expression("2 + * 3").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("line 1, column 5"), "{message}");
+        assert!(message.contains("2 + * 3"), "{message}");
+        assert!(message.contains('^'), "{message}");
+        let err = parse_expression("2 +\n* 3").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("line 2, column 1"), "{message}");
+        assert_eq!(err.kind(), crate::MathErrorKind::Syntax);
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn generated_school_expressions_preserve_spans_and_round_trip(a in 0u16..50, b in 0u16..50, c in 0u16..50) {
+            let source = format!("{a},5x + {b}(x+1) + sin({c},5)");
+            let expr = parse_notation(&source, &[], true).expect("parse generated expression");
+            assert_eq!(expr.span(), Span::new(0, source.len()));
+            assert_eq!(expr.free_variables(), vec!["x".to_string()]);
+            let rendered = crate::math::codegen::to_maxima(&expr);
+            let reparsed = parse_expression(&rendered).expect("round trip through Maxima syntax");
+            assert_eq!(reparsed, expr);
+            assert_eq!(reparsed.span(), Span::new(0, rendered.len()));
         }
     }
 }

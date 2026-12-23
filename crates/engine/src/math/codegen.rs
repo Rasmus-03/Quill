@@ -17,12 +17,12 @@ fn precedence(expr: &Expr) -> u8 {
         Expr::Unary { op: UnaryOp::Neg | UnaryOp::Pos, .. } => 5,
         Expr::Binary { op: BinaryOp::Pow, .. } => 6,
         Expr::Unary { op: UnaryOp::Factorial, .. } => 7,
-        Expr::Number(_) | Expr::Symbol(_) | Expr::Call { .. } | Expr::List(_) | Expr::Set(_) | Expr::Index { .. } => 8,
+        Expr::Number { .. } | Expr::Symbol { .. } | Expr::Call { .. } | Expr::List { .. } | Expr::Set { .. } | Expr::Index { .. } => 8,
     }
 }
 
 fn is_primary(expr: &Expr) -> bool {
-    matches!(expr, Expr::Number(_) | Expr::Symbol(_) | Expr::Call { .. } | Expr::List(_) | Expr::Set(_) | Expr::Index { .. })
+    matches!(expr, Expr::Number { .. } | Expr::Symbol { .. } | Expr::Call { .. } | Expr::List { .. } | Expr::Set { .. } | Expr::Index { .. })
 }
 
 fn child_needs_parens(expr: &Expr, parent_prec: u8, right_side: bool) -> bool {
@@ -61,8 +61,9 @@ fn render(expr: &Expr) -> String {
         match task {
             Task::Str(text) => out.push_str(text),
             Task::Expr(expr) => match expr {
-                Expr::Number(text) | Expr::Symbol(text) => out.push_str(text),
-                Expr::Unary { op, expr } => match op {
+                Expr::Number { text, .. } => out.push_str(text),
+                Expr::Symbol { name, .. } => out.push_str(name),
+                Expr::Unary { op, expr, .. } => match op {
                     UnaryOp::Neg => {
                         let wrapped = !(is_primary(expr)
                             || matches!(&**expr, Expr::Binary { op: BinaryOp::Pow, .. } | Expr::Unary { op: UnaryOp::Neg | UnaryOp::Pos, .. }));
@@ -91,7 +92,7 @@ fn render(expr: &Expr) -> String {
                         }
                     }
                 },
-                Expr::Binary { op, left, right } => {
+                Expr::Binary { op, left, right, .. } => {
                     let p = precedence(expr);
                     match op {
                         BinaryOp::Pow => {
@@ -142,7 +143,7 @@ fn render(expr: &Expr) -> String {
                         }
                     }
                 }
-                Expr::Relation { op, left, right } => {
+                Expr::Relation { op, left, right, .. } => {
                     push_child(&mut tasks, right, 2, false);
                     tasks.push(Task::Str(match op {
                         RelationOp::Eq => " = ",
@@ -154,7 +155,7 @@ fn render(expr: &Expr) -> String {
                     }));
                     push_child(&mut tasks, left, 2, false);
                 }
-                Expr::Call { name, args } => {
+                Expr::Call { name, args, .. } => {
                     tasks.push(Task::Str(")"));
                     for (i, arg) in args.iter().enumerate().rev() {
                         tasks.push(Task::Expr(arg));
@@ -165,7 +166,7 @@ fn render(expr: &Expr) -> String {
                     tasks.push(Task::Str("("));
                     tasks.push(Task::Str(name));
                 }
-                Expr::List(items) => {
+                Expr::List { items, .. } => {
                     tasks.push(Task::Str("]"));
                     for (i, item) in items.iter().enumerate().rev() {
                         tasks.push(Task::Expr(item));
@@ -175,7 +176,7 @@ fn render(expr: &Expr) -> String {
                     }
                     tasks.push(Task::Str("["));
                 }
-                Expr::Set(items) => {
+                Expr::Set { items, .. } => {
                     tasks.push(Task::Str("}"));
                     for (i, item) in items.iter().enumerate().rev() {
                         tasks.push(Task::Expr(item));
@@ -185,7 +186,7 @@ fn render(expr: &Expr) -> String {
                     }
                     tasks.push(Task::Str("{"));
                 }
-                Expr::Index { target, indices } => {
+                Expr::Index { target, indices, .. } => {
                     tasks.push(Task::Str("]"));
                     for (i, index) in indices.iter().enumerate().rev() {
                         tasks.push(Task::Expr(index));
@@ -217,7 +218,6 @@ pub(crate) enum MaximaCommand {
     Eval(Expr),
     Float(Expr),
     Call { name: String, args: Vec<Expr> },
-    ListOfVars(Expr),
     Solve { equation: Expr, variable: String },
     SolveNumeric { equation: Expr, variable: String, use_solvereal: bool },
     RealSolve { equation: Expr, variable: String, use_solvereal: bool, float: bool },
@@ -255,10 +255,6 @@ impl MaximaCommand {
 
     pub(crate) fn call(name: impl Into<String>, args: Vec<Expr>) -> Self {
         Self::Call { name: name.into(), args }
-    }
-
-    pub(crate) fn list_of_vars(expr: Expr) -> Self {
-        Self::ListOfVars(expr)
     }
 
     pub(crate) fn solve(equation: Expr, variable: impl Into<String>) -> Self {
@@ -343,7 +339,6 @@ impl MaximaCommand {
                 out.push(')');
                 out
             }
-            Self::ListOfVars(expr) => format!("listofvars({})", to_maxima(expr)),
             Self::Solve { equation, variable } => format!("solve({},{variable})", to_maxima(equation)),
             Self::SolveNumeric { equation, variable, use_solvereal } => {
                 if *use_solvereal {
@@ -409,7 +404,7 @@ impl MaximaCommand {
                     RotationAxis::Z => format!("matrix([{c},-{sn},0],[{sn},{c},0],[0,0,1])"),
                 };
                 let elements = match vector {
-                    Expr::List(items) => items.iter().map(to_maxima).collect::<Vec<_>>().join(","),
+                    Expr::List { items, .. } => items.iter().map(to_maxima).collect::<Vec<_>>().join(","),
                     other => to_maxima(other),
                 };
                 format!("{rotation}.matrix([{elements}]).transpose()")
@@ -475,7 +470,7 @@ mod tests {
         );
         assert_eq!(MaximaCommand::taylor(Expr::call("sin", vec![Expr::symbol("x")]), "x", Expr::number("0"), 3).to_maxima(), "taylor(sin(x),x,0,3)");
         assert_eq!(
-            MaximaCommand::vector_dot(Expr::List(vec![Expr::number("1"), Expr::number("2")])).to_maxima(),
+            MaximaCommand::vector_dot(Expr::list(vec![Expr::number("1"), Expr::number("2")])).to_maxima(),
             "sum([1,2][i]*[1,2][i],i,1,length([1,2]))"
         );
         assert_eq!(MaximaCommand::unit_convert(Expr::number("5"), Expr::symbol("km"), Expr::symbol("m"), false).to_maxima(), "((5 ` (km)) `` (m))");

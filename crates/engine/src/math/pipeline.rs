@@ -6,34 +6,33 @@
 
 use super::ast::{DefinitionAst, Expr};
 use super::error::MathError;
-use super::notation::{dots_ctx, split_idents};
-use super::parse::parse_expression;
-use super::validate::{MAX_DEF_ARGS, MAX_DEFINITION_BYTES, MAX_MAXIMA_EXPR_BYTES, valid_ident, validate_ast, validate_definition};
+use super::parse::{parse_expression, parse_notation};
+use super::validate::{MAX_DEF_ARGS, MAX_DEFINITION_BYTES, MAX_MAXIMA_EXPR_BYTES, valid_ident, validate_ast_located, validate_definition};
 
-/// Normalize, parse and validate input for a math command.
+/// Parse and validate input for a math command.
 ///
-/// Notation normalization (`dots_ctx`) resolves the ambiguous school
-/// convention: allowlisted functions and the user's defined functions stay
-/// calls, while a lone letter or digit-ending name before `(` becomes implicit
-/// multiplication. The resulting AST is then validated, so only allowlisted
-/// or defined names can remain as calls.
+/// The parser itself resolves Danish decimal commas, implicit multiplication
+/// and function-vs-multiplication (`sin(x)` stays a call, `x(x+1)` and
+/// `x2(y)` multiply) while keeping source spans in the original input. The
+/// resulting AST is validated, so only allowlisted or defined names can
+/// remain as calls.
 pub(crate) fn parse_checked(source: &str, defined: &[String]) -> Result<Expr, MathError> {
     if source.len() > MAX_MAXIMA_EXPR_BYTES {
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
     }
-    let normalized = dots_ctx(source, defined);
-    let expr = parse_expression(&normalized)?;
-    validate_ast(&expr, defined)?;
+    let expr = parse_notation(source, defined, false)?;
+    validate_ast_located(&expr, defined, source)?;
     Ok(expr)
 }
 
-/// Normalize with the school `split_idents` rule after the ordinary
-/// command normalization has passed the pipeline.
+/// Same pipeline with WordMat-style school letter splitting (`ac` → `a*c`).
+/// It parses once: the ordinary pass is not repeated before splitting.
 pub(crate) fn parse_school_checked(source: &str, defined: &[String]) -> Result<Expr, MathError> {
-    let _ = parse_checked(source, defined)?;
-    let normalized = split_idents(&dots_ctx(source, defined), defined);
-    let expr = parse_expression(&normalized)?;
-    validate_ast(&expr, defined)?;
+    if source.len() > MAX_MAXIMA_EXPR_BYTES {
+        return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
+    }
+    let expr = parse_notation(source, defined, true)?;
+    validate_ast_located(&expr, defined, source)?;
     Ok(expr)
 }
 
@@ -46,7 +45,7 @@ pub(crate) fn parse_raw_checked(source: &str, defined: &[String]) -> Result<Expr
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
     }
     let expr = parse_expression(source)?;
-    validate_ast(&expr, defined)?;
+    validate_ast_located(&expr, defined, source)?;
     Ok(expr)
 }
 
@@ -60,6 +59,43 @@ pub(crate) fn split_top(s: &str) -> Vec<String> {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
+                let part = s[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part.to_string());
+                }
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let part = s[start..].trim();
+    if !part.is_empty() {
+        out.push(part.to_string());
+    }
+    out
+}
+
+/// Split on top-level commas while keeping Danish decimal commas together.
+///
+/// A comma directly between two ASCII digits is a decimal comma (`0,5`), not
+/// an argument separator. Put whitespace after a separator that follows a
+/// number when both numbers are separate arguments, for example
+/// `x^2, -2,5, 2,5`.
+pub(crate) fn split_top_decimal(s: &str) -> Vec<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let prev_digit = i > 0 && bytes[i - 1].is_ascii_digit();
+                let next_digit = bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit());
+                if prev_digit && next_digit {
+                    continue;
+                }
                 let part = s[start..i].trim();
                 if !part.is_empty() {
                     out.push(part.to_string());
@@ -141,6 +177,15 @@ mod tests {
     }
 
     #[test]
+    fn split_top_decimal_keeps_decimal_commas_together() {
+        assert_eq!(split_top_decimal("sin(x)/x, x, 0,5"), vec!["sin(x)/x", "x", "0,5"]);
+        assert_eq!(split_top_decimal("x+y=3, x-y=0,5"), vec!["x+y=3", "x-y=0,5"]);
+        assert_eq!(split_top_decimal("x^2, -2,5, 2,5"), vec!["x^2", "-2,5", "2,5"]);
+        assert_eq!(split_top_decimal("sin(x), x, 0,5, 2"), vec!["sin(x)", "x", "0,5", "2"]);
+        assert_eq!(split_top_decimal("a, (b,c), [1,5]"), vec!["a", "(b,c)", "[1,5]"]);
+    }
+
+    #[test]
     fn parses_and_validates_through_the_pipeline() {
         assert!(parse_checked("2,5*x + sqrt(9) + %pi + x^2", &[]).is_ok());
         assert!(parse_checked("2(x+1)", &[]).is_ok());
@@ -165,5 +210,35 @@ mod tests {
         assert_eq!(def.name, "f");
         assert_eq!(def.params, vec!["x".to_string()]);
         assert!(parse_definition("linel : 80", &[]).is_err());
+    }
+
+    #[test]
+    fn direct_parser_handles_school_notation_and_user_names() {
+        let maxima = |expr: Expr| super::super::codegen::to_maxima(&expr);
+        assert_eq!(maxima(parse_checked("3x + 2(x+1)", &[]).expect("implicit multiplication")), "3*x + 2*(x + 1)");
+        assert_eq!(maxima(parse_checked("2sin(x)", &[]).expect("implicit multiplication")), "2*sin(x)");
+        assert_eq!(maxima(parse_checked("sin(1,5) + 2,5*x", &[]).expect("decimal comma")), "sin(1.5) + 2.5*x");
+        assert_eq!(maxima(parse_checked("x2(y)", &[]).expect("digit-ending factor")), "x2*y");
+        assert_eq!(maxima(parse_checked("hastighed*2", &["hastighed".to_string()]).expect("multi-letter variable")), "hastighed*2");
+        assert_eq!(maxima(parse_checked("f(2) + x", &["f".to_string()]).expect("user function")), "f(2) + x");
+        assert_eq!(maxima(parse_school_checked("3x + 2(x+1) + ac", &[]).expect("school notation")), "3*x + 2*(x + 1) + a*c");
+        assert_eq!(maxima(parse_school_checked("sin(1,5)+2pi", &[]).expect("school decimal and pi")), "sin(1.5) + 2*%pi");
+        assert_eq!(maxima(parse_school_checked("my_fn(2)+xy", &["my_fn".to_string()]).expect("protected function")), "my_fn(2) + x*y");
+        assert!(parse_checked("foo(x)", &[]).is_err());
+        assert!(parse_checked("system(\"id\")", &[]).is_err());
+    }
+
+    #[test]
+    fn spans_point_into_the_original_input_and_errors_are_located() {
+        let source = "3x + 2(x+1)";
+        let expr = parse_checked(source, &[]).expect("parse");
+        assert_eq!(expr.span().start, 0);
+        assert_eq!(expr.span().end, source.len());
+        let err = parse_checked("2 + foo(x)", &[]).unwrap_err();
+        let message = err.to_string();
+        assert_eq!(err.kind(), crate::MathErrorKind::NotAllowed);
+        assert!(message.contains("line 1, column 5"), "{message}");
+        assert!(message.contains("foo"), "{message}");
+        assert!(message.contains("^^^"), "{message}");
     }
 }

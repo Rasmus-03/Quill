@@ -34,6 +34,7 @@ zeroize = { workspace = true }
 js-sys = "0.3"
 
 [dev-dependencies]
+proptest = { workspace = true }
 zip = { workspace = true }
 # The mock Nextcloud server the cloud tests run against.
 wordcraft-cloud = { workspace = true, features = ["testkit"] }

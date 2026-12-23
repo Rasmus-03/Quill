@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use super::mathcraft::{
-    Target, ValidatedDefinitions, VarPick, ask_var, base_prelude, batch, def_names, dots_ctx, math_input, pick_var, split_top, unbigfloat,
+    Target, ValidatedDefinitions, VarPick, ask_var, base_prelude, batch, def_names, math_input, pick_var, split_top_decimal, unbigfloat,
     validated_defs,
 };
 use crate::math::error::MathError;
@@ -64,8 +64,22 @@ fn split_curves(s: &str) -> Vec<String> {
     out
 }
 
+fn parse_number(t: &str) -> Option<f64> {
+    let t = t.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.contains(',') && !t.contains('.') {
+        t.replace(',', ".").parse().ok()
+    } else if t.contains(',') {
+        None
+    } else {
+        t.parse().ok()
+    }
+}
+
 fn is_number(t: &str) -> bool {
-    !t.is_empty() && t.parse::<f64>().is_ok()
+    parse_number(t).is_some()
 }
 
 /// Parse `f(x)=x^2; sin(x), -5, 5`: curves, variable, range.
@@ -76,7 +90,7 @@ fn parse_spec(raw: &str) -> Result<(Vec<String>, f64, f64), MathError> {
     if t.is_empty() {
         return Err(MathError::input("Select e.g. \"x^2, -5, 5\" first"));
     }
-    let comma_parts = split_top(t);
+    let comma_parts = split_top_decimal(t);
     let mut range = None;
     let mut curve_text = t.to_string();
     if comma_parts.len() >= 3 {
@@ -84,9 +98,7 @@ fn parse_spec(raw: &str) -> Result<(Vec<String>, f64, f64), MathError> {
         let a = comma_parts[n - 2].trim();
         let b = comma_parts[n - 1].trim();
         let head_numeric = comma_parts[..n - 2].iter().all(|p| is_number(p.trim()));
-        if !head_numeric && is_number(a) && is_number(b) {
-            let from: f64 = a.parse().unwrap_or(f64::NAN);
-            let to: f64 = b.parse().unwrap_or(f64::NAN);
+        if !head_numeric && let (Some(from), Some(to)) = (parse_number(a), parse_number(b)) {
             curve_text = comma_parts[..n - 2].join(",");
             range = Some((from, to));
         }
@@ -157,11 +169,15 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
         displays.push(e);
     }
     let probe = displays.join("+");
-    // `pick_var` runs `listofvars(probe)` before `graf` checks each curve:
-    // gate the probe here so a hostile spec (`x),system("…"),(x`) is
-    // rejected before any Maxima process starts, not caught inside it.
+    // Gate every curve before any Maxima process starts. `pick_var` reads
+    // free variables from this validated AST (no listofvars call). Apply the
+    // same lone-e rule as the curve parsing so `e^x` does not make `e` a
+    // second variable; an explicit prefix hint `f(e)=...` keeps `e` as the
+    // variable.
     let protected = def_names(s);
-    let probe_expr = parse_checked(&probe, &protected)?;
+    let _ = parse_checked(&probe, &protected)?;
+    let hint_var = hint.clone().unwrap_or_default();
+    let probe_expr = parse_checked(&school_consts(&probe, &hint_var), &protected)?;
     let var = match pick_var(s, v, &probe_expr)? {
         VarPick::One(var) => var,
         VarPick::Many(vars) => {
@@ -184,11 +200,12 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
     for d in &displays {
         let mut prot = protected.clone();
         prot.push(var.clone());
-        // Gate the raw curve too, before notation rewrites can change it.
+        // Gate the raw curve too, before school rewrites can change it.
         let _ = parse_checked(d, &prot)?;
-        let normalized = dots_ctx(d, &prot);
         // School spellings: lone `e` is Euler, `ln(` is the natural log.
-        let normalized = school_consts(&normalized, &var);
+        // Decimal commas, implicit multiplication and spans are handled
+        // directly by the parser on the original text.
+        let normalized = school_consts(d, &var);
         let expr = parse_checked(&normalized, &prot)?;
         curves.push(Curve { display: d.clone(), expr });
     }
@@ -599,6 +616,10 @@ mod tests {
         assert_eq!((c.len(), from, to), (2, 0.0, 6.0));
         let (c, from, to) = parse_spec("2,5*x").unwrap();
         assert_eq!((c, from, to), (vec!["2,5*x".to_string()], -10.0, 10.0));
+        let (c, from, to) = parse_spec("x^2, -2,5, 2,5").unwrap();
+        assert_eq!((c, from, to), (vec!["x^2".to_string()], -2.5, 2.5));
+        let (c, from, to) = parse_spec("x^2; 2*x, -1,5, 1,5").unwrap();
+        assert_eq!((c, from, to), (vec!["x^2".to_string(), "2*x".to_string()], -1.5, 1.5));
         assert!(parse_spec("").is_err());
         assert!(parse_spec("x^2, 5, -5").is_err());
         assert!(parse_spec("a; b; c; d").is_err());
@@ -680,5 +701,18 @@ mod tests {
         s.run("math.graf", &json!({})).unwrap();
         assert!(s.doc.media.len() > before);
         assert!(s.status.contains("Graph"));
+    }
+
+    #[test]
+    fn e_curve_uses_x_without_a_maxima_probe() {
+        let mut s = Session::new(Document::new());
+        let spec = build_spec(&mut s, &json!({}), "e^x, -1, 1", true).expect("spec").expect("one variable");
+        assert_eq!(spec.var, "x");
+        assert_eq!(spec.curves.len(), 1);
+        assert_eq!(crate::math::codegen::to_maxima(&spec.curves[0].expr), "%e^x");
+        let mut s = Session::new(Document::new());
+        let spec = build_spec(&mut s, &json!({}), "f(e)=2*e, -1, 1", true).expect("spec").expect("hinted variable");
+        assert_eq!(spec.var, "e");
+        assert_eq!(crate::math::codegen::to_maxima(&spec.curves[0].expr), "2*e");
     }
 }

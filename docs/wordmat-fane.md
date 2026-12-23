@@ -20,10 +20,15 @@ it), and press the button. The answer is appended with `=` in green — inside
 the same equation. Re-run after editing: the old answer is replaced.
 
 **Several variables:** a dialog asks which variable (`x`, `y`, …).
-One variable is picked automatically. Commands also take `{"var": "y"}`.
+One variable is picked automatically from the parsed AST (no extra Maxima
+call). Commands also take `{"var": "y"}`.
 
 **Units:** select e.g. `5 km/h to m/s` → Convert. Danish decimal
-commas work everywhere (`2,5`).
+commas work in ordinary expressions, grouping and known unary calls such as
+`sin(1,5)` (`2,5` too); inside lists and multi-argument/user functions a comma
+separates arguments (`[1,5]`, `f(2,5)`). In commands that take comma-separated
+arguments (limits, Taylor, equation systems, graphs), put a space after a
+separator that follows a number: `x^2, -2,5, 2,5` and `x+y=3, x-y=0,5`.
 
 **Definitions:** select `g := 9.82` → Define. Used in every calculation
 in the document until you delete them.
@@ -81,7 +86,11 @@ framed with a unique end marker, with a 30-second timeout and a cancel path. A
 dead process is restarted, a new document resets the session, and a raw
 `{"cmd": ...}` Maxima command runs in a fresh session afterwards so it cannot
 corrupt cached state.
-Document math is normalized, parsed into an internal syntax tree, validated against the allowlist of names and functions, and then rendered as Maxima code. Raw `{"cmd": ...}` Maxima commands are the explicit escape hatch and are not parsed.
+Document math is parsed directly into an internal syntax tree with source spans
+(so syntax and policy errors show line, column and a caret in the original
+text), validated against the allowlist of names and functions, and then
+rendered as Maxima code. Raw `{"cmd": ...}` Maxima commands are the explicit
+escape hatch and are not parsed.
 Output and Unix memory limits remain in force.
 
 Real answers are the default (solved over the reals with stock Maxima).

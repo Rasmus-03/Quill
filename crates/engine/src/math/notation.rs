@@ -25,19 +25,41 @@ pub(crate) fn dots(expr: &str) -> String {
 /// [`dots`] with user-defined names protected from splitting.
 pub(crate) fn dots_ctx(expr: &str, protected: &[String]) -> String {
     let t = expr.replace('\u{22c5}', "*");
+    let chars: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len() + 4);
-    let mut depth = 0usize;
-    for c in t.chars() {
+    let mut stack: Vec<bool> = Vec::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let decimal_here = || {
+            let prev = i.checked_sub(1).and_then(|j| chars.get(j)).is_some_and(|ch| ch.is_ascii_digit());
+            let next = chars.get(i + 1).is_some_and(|ch| ch.is_ascii_digit());
+            prev && next && stack.last().is_none_or(|decimal_ok| *decimal_ok)
+        };
         match c {
-            '(' | '[' | '{' => {
-                depth += 1;
+            '(' => {
+                let decimal_ok = match out
+                    .chars()
+                    .rev()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+                {
+                    name if !name.is_empty() => is_unary_function(&name),
+                    _ => true,
+                };
+                stack.push(decimal_ok);
+                out.push(c);
+            }
+            '[' | '{' => {
+                stack.push(false);
                 out.push(c);
             }
             ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
+                stack.pop();
                 out.push(c);
             }
-            ',' if depth == 0 => out.push('.'),
+            ',' if decimal_here() => out.push('.'),
             _ => out.push(c),
         }
     }
@@ -65,6 +87,7 @@ pub(crate) fn dots_shallow(expr: &str) -> String {
 /// Split letter runs into single-letter factors (`ac` → `a*c`),
 /// school-math style. Protected words (functions, `pi`, user definitions)
 /// stay whole, including names with `_` or digits (`matrix_size`, `f_1`).
+#[cfg(test)]
 pub(crate) fn split_idents(expr: &str, protected: &[String]) -> String {
     let mut out = String::with_capacity(expr.len() + 4);
     let mut i = 0;
@@ -148,6 +171,96 @@ pub(crate) fn school_consts(expr: &str, var: &str) -> String {
 /// and the legacy names below. Also used by [`insert_mult`].
 pub(crate) fn is_func(name: &str) -> bool {
     matches!(name, "ceil" | "nsolve" | "pi") || is_safe_function(name)
+}
+
+/// Safe functions that take exactly one argument. A numeric comma inside a
+/// call to one of these is a Danish decimal comma (`sin(1,5)` → `sin(1.5)`),
+/// while calls like `f(2,5)` and `max(1,5)` keep the comma as an argument
+/// separator.
+pub(crate) fn is_unary_function(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "abs"
+            | "acos"
+            | "acosh"
+            | "acot"
+            | "acoth"
+            | "acsc"
+            | "acsch"
+            | "arg"
+            | "asec"
+            | "asech"
+            | "asin"
+            | "asinh"
+            | "atan"
+            | "atanh"
+            | "bfloat"
+            | "carg"
+            | "ceil"
+            | "ceiling"
+            | "conjugate"
+            | "cos"
+            | "cosh"
+            | "cot"
+            | "coth"
+            | "csc"
+            | "csch"
+            | "denom"
+            | "determinant"
+            | "eigenvalues"
+            | "entier"
+            | "erf"
+            | "erfc"
+            | "erfi"
+            | "exp"
+            | "factor"
+            | "factorial"
+            | "first"
+            | "fix"
+            | "float"
+            | "floor"
+            | "gamma"
+            | "imagpart"
+            | "invert"
+            | "is"
+            | "last"
+            | "length"
+            | "listp"
+            | "ln"
+            | "log"
+            | "log_gamma"
+            | "mat_trace"
+            | "matrix_size"
+            | "maybe"
+            | "not"
+            | "num"
+            | "numberp"
+            | "polarform"
+            | "radcan"
+            | "rank"
+            | "ratsimp"
+            | "realpart"
+            | "rectform"
+            | "reverse"
+            | "round"
+            | "sec"
+            | "sech"
+            | "sign"
+            | "signum"
+            | "sin"
+            | "sinh"
+            | "sort"
+            | "sqrt"
+            | "tan"
+            | "tanh"
+            | "transpose"
+            | "trigexpand"
+            | "trigrat"
+            | "trigreduce"
+            | "trigsimp"
+            | "truncate"
+            | "unique"
+    )
 }
 
 /// Insert explicit multiplication for school notation (`3x`, `2(x+1)`).

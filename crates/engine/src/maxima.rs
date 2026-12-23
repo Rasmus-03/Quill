@@ -1418,6 +1418,50 @@ mod tests {
         assert_eq!(fake.starts(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn timeout_restart_reloads_prelude_and_definitions() {
+        let fake = FakeMaxima::new("restart-reload");
+        let service = fake.service(Duration::from_millis(600));
+        let prelude = vec!["PRELOAD".to_string()];
+        let defs = vec!["f(x) := x^2".to_string()];
+        assert_eq!(service.batch(&prelude, &defs, "2+2").expect("warm batch"), "4");
+        assert_eq!((fake.starts(), fake.loads()), (1, 1));
+        let err = service.batch(&prelude, &defs, "HANG").unwrap_err();
+        assert_eq!(err.kind(), MaximaErrorKind::Timeout);
+        assert!(!service.is_running());
+        assert_eq!(service.batch(&prelude, &defs, "f(2)").expect("batch after restart"), "4");
+        assert_eq!(fake.starts(), 2, "timeout must start a fresh Maxima process");
+        assert_eq!(fake.loads(), 2, "prelude and definitions must reload after timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_then_request_reloads_prelude_and_definitions() {
+        let fake = FakeMaxima::new("reset-reload");
+        let service = fake.service(Duration::from_secs(2));
+        let prelude = vec!["PRELOAD".to_string()];
+        let defs = vec!["f(x) := x^2".to_string()];
+        assert_eq!(service.batch(&prelude, &defs, "2+2").expect("warm batch"), "4");
+        service.reset();
+        assert!(!service.is_running());
+        assert_eq!(service.batch(&prelude, &defs, "f(2)").expect("batch after reset"), "4");
+        assert_eq!((fake.starts(), fake.loads()), (2, 2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn independent_services_keep_isolated_state() {
+        let fake = FakeMaxima::new("isolated");
+        let first = fake.service(Duration::from_secs(2));
+        let second = fake.service(Duration::from_secs(2));
+        assert_eq!(first.batch(&[], &[], "FIRST").expect("first service"), "FIRST");
+        assert_eq!(second.batch(&[], &[], "SECOND").expect("second service"), "SECOND");
+        assert_eq!(fake.starts(), 2, "each document session owns its own process");
+        assert_eq!(first.batch(&[], &[], "FIRST").expect("first service again"), "FIRST");
+        assert_eq!(fake.starts(), 2, "each service reuses its own process");
+    }
+
     #[test]
     #[ignore]
     #[cfg(not(target_arch = "wasm32"))]
