@@ -34,8 +34,31 @@ the build is trustworthy again, and the app carries its own name everywhere a us
 - **Isolate without the wait**: isolating a variable under a root (for example `c` in
   `x = (-b ± √(b² − 4ac))/2a`) no longer freezes the app while Maxima asks which sign the
   other side has; the solver's sign question is answered and the two `±` branches show the
-  same formula once. Any other command where Maxima asks a question stops at once with the
-  question as the error instead of waiting for the 30-second timeout
+  same formula once. The restricted sign questions are answered too (`1/√x = a` asks whether
+  `a` is positive or negative; other forms ask positive or zero, negative or zero, or zero or
+  nonzero), and a printed line that only looks like a question is no longer mistaken for one.
+  Any other command where Maxima asks a question stops at once with the question as the error
+  instead of waiting for the 30-second timeout
+- **Solve answers are simplified**: exponential equations such as `2^x = 8` solve to
+  `x = 3` (and `2^(x+1) = 8` to `x = 2`) instead of an unsimplified fraction of logarithms;
+  an answer that does not simplify keeps the readable form `x = log(10)/log(2)`. Isolate,
+  Calculate and Solve numeric give the same simplified answers without SolveReal (numeric
+  solve rounds to `x = 3` instead of `2.9999999999999996`)
+- **Solve numeric gives answers**: with SolveReal installed, `Solve numeric` returned the
+  equation unchanged for an equation with a parameter or a second unknown (`x² = a`, or
+  `x² + y = 1` for `y`); those now use a real solve floated to decimals, and an `nsolve`
+  answer is checked before it is shown. Redundant `1⋅` factors from floating (`-(1⋅√a)`) are
+  gone from computed answers, nested lone minuses print cleanly (`-√(-a)`, not `-√(-(a))`),
+  and a numeric solve that only restates the equation (`cos(x) = x` without SolveReal) now
+  gives an error instead of a fake answer
+- **School math constants in every command**: a lone `e` is Euler's number and `ln` is the
+  natural logarithm in all math commands, not only in graphs: `ln(e)` gives 1, `ln(x)`
+  differentiates to `1/x`, and `e^x = 2` solves to `x = log(2)` (or `0.693147` numerically).
+  A graph that uses `e` as its axis variable still takes `e` as the variable. Answers show
+  `0.7390851` instead of `7.390851e-1`, units print without the ezunits marker or a trailing
+  `.0` (`25/18 m/s`, `2500 m`), step-by-step roots have no `.0`, and Solve and Calculate
+  reject an equation that Maxima only restates (`cos(x) = x`) instead of showing it as an
+  answer. The six Microsoft 365 command labels are translated in all 18 interface catalogs
 
 ## 1.1.0 — Nextcloud, Obsidian depth and Focus mode
 

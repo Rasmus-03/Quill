@@ -15,7 +15,7 @@ use super::sel_result;
 use crate::math::ast::Expr;
 use crate::math::codegen::MaximaCommand;
 use crate::math::notation::school_consts;
-use crate::math::pipeline::parse_checked;
+use crate::math::pipeline::{parse_checked, parse_checked_keep_e};
 use crate::math::validate::validate_ast;
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 
@@ -177,7 +177,9 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
     let protected = def_names(s);
     let _ = parse_checked(&probe, &protected)?;
     let hint_var = hint.clone().unwrap_or_default();
-    let probe_expr = parse_checked(&school_consts(&probe, &hint_var), &protected)?;
+    let normalized_probe = school_consts(&probe, &hint_var);
+    let probe_expr =
+        if hint_var == "e" { parse_checked_keep_e(&normalized_probe, &protected)? } else { parse_checked(&normalized_probe, &protected)? };
     let var = match pick_var(s, v, &probe_expr)? {
         VarPick::One(var) => var,
         VarPick::Many(vars) => {
@@ -206,7 +208,7 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
         // Decimal commas, implicit multiplication and spans are handled
         // directly by the parser on the original text.
         let normalized = school_consts(d, &var);
-        let expr = parse_checked(&normalized, &prot)?;
+        let expr = if var == "e" { parse_checked_keep_e(&normalized, &prot)? } else { parse_checked(&normalized, &prot)? };
         curves.push(Curve { display: d.clone(), expr });
     }
     Ok(Some(PlotSpec { curves, var, from, to }))

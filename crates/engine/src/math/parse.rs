@@ -72,6 +72,9 @@ struct ParseMode<'a> {
     /// School notation: letter runs such as `ac` split into `a*c` and `pi`
     /// becomes `%pi`, unless a safe/defined function name keeps them whole.
     school: bool,
+    /// Checked notation: a lone `e` is Euler's number (`%e`), unless it is
+    /// defined or the caller keeps `e` as a variable (a graph axis named `e`).
+    euler_e: bool,
     defined: &'a [String],
 }
 
@@ -273,7 +276,10 @@ fn lex(source: &str, mode: ParseMode<'_>) -> Result<Vec<Token>, MathError> {
             }
             let name_span = span(start, i);
             let protected = is_func(&name) || mode.defined.iter().any(|d| d == &name);
-            if mode.school {
+            if !mode.raw && mode.euler_e && name == "e" && !protected {
+                // A lone `e` is Euler's number in school math.
+                out.push(Token { kind: TokenKind::Ident("%e".to_string()), span: name_span });
+            } else if mode.school {
                 if name == "pi" {
                     out.push(Token { kind: TokenKind::Ident("%pi".to_string()), span: name_span });
                 } else if protected || !name.chars().all(|ch| ch.is_ascii_alphabetic()) || name.chars().count() <= 1 {
@@ -281,7 +287,8 @@ fn lex(source: &str, mode: ParseMode<'_>) -> Result<Vec<Token>, MathError> {
                 } else {
                     for (offset, ch) in chars[start..i].iter().enumerate() {
                         let at = start + offset;
-                        out.push(Token { kind: TokenKind::Ident(ch.to_string()), span: span(at, at + 1) });
+                        let token = if *ch == 'e' { "%e".to_string() } else { ch.to_string() };
+                        out.push(Token { kind: TokenKind::Ident(token), span: span(at, at + 1) });
                     }
                 }
             } else {
@@ -670,13 +677,20 @@ impl<'a> Parser<'a> {
 
 /// Parse a mathematical expression in raw Maxima syntax into an AST.
 pub(crate) fn parse_expression(source: &str) -> Result<Expr, MathError> {
-    parse_with_mode(source, ParseMode { raw: true, school: false, defined: &[] })
+    parse_with_mode(source, ParseMode { raw: true, school: false, euler_e: false, defined: &[] })
 }
 
 /// Parse checked notation directly from the user's input, preserving source
 /// spans. `school` enables WordMat-style letter splitting (`ac` → `a*c`).
+/// A lone `e` is Euler's number.
 pub(crate) fn parse_notation(source: &str, defined: &[String], school: bool) -> Result<Expr, MathError> {
-    parse_with_mode(source, ParseMode { raw: false, school, defined })
+    parse_with_mode(source, ParseMode { raw: false, school, euler_e: true, defined })
+}
+
+/// Like [`parse_notation`], but a lone `e` stays a variable (a graph axis
+/// named `e`).
+pub(crate) fn parse_notation_keep_e(source: &str, defined: &[String], school: bool) -> Result<Expr, MathError> {
+    parse_with_mode(source, ParseMode { raw: false, school, euler_e: false, defined })
 }
 
 fn parse_with_mode(source: &str, mode: ParseMode<'_>) -> Result<Expr, MathError> {

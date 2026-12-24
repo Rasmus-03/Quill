@@ -164,7 +164,8 @@ fn render(expr: &Expr) -> String {
                         }
                     }
                     tasks.push(Task::Str("("));
-                    tasks.push(Task::Str(name));
+                    // School notation `ln` is Maxima's natural-log function `log`.
+                    tasks.push(Task::Str(if name == "ln" { "log" } else { name.as_str() }));
                 }
                 Expr::List { items, .. } => {
                     tasks.push(Task::Str("]"));
@@ -219,7 +220,7 @@ pub(crate) enum MaximaCommand {
     Float(Expr),
     Call { name: String, args: Vec<Expr> },
     Solve { equation: Expr, variable: String },
-    SolveNumeric { equation: Expr, variable: String, use_solvereal: bool },
+    SolveNumeric { equation: Expr, variable: String },
     RealSolve { equation: Expr, variable: String, use_solvereal: bool, float: bool },
     PolySolve { equation: Expr, variable: String },
     Limit { expr: Expr, variable: String, point: Expr },
@@ -261,8 +262,8 @@ impl MaximaCommand {
         Self::Solve { equation, variable: variable.into() }
     }
 
-    pub(crate) fn solve_numeric(equation: Expr, variable: impl Into<String>, use_solvereal: bool) -> Self {
-        Self::SolveNumeric { equation, variable: variable.into(), use_solvereal }
+    pub(crate) fn solve_numeric(equation: Expr, variable: impl Into<String>) -> Self {
+        Self::SolveNumeric { equation, variable: variable.into() }
     }
 
     pub(crate) fn real_solve(equation: Expr, variable: impl Into<String>, use_solvereal: bool, float: bool) -> Self {
@@ -339,14 +340,8 @@ impl MaximaCommand {
                 out.push(')');
                 out
             }
-            Self::Solve { equation, variable } => format!("solve({},{variable})", to_maxima(equation)),
-            Self::SolveNumeric { equation, variable, use_solvereal } => {
-                if *use_solvereal {
-                    format!("nsolve({},{variable})", to_maxima(equation))
-                } else {
-                    format!("float(solve({},{variable}))", to_maxima(equation))
-                }
-            }
+            Self::Solve { equation, variable } => simplified_solve(&to_maxima(equation), variable),
+            Self::SolveNumeric { equation, variable } => format!("nsolve({},{variable})", to_maxima(equation)),
             Self::RealSolve { equation, variable, use_solvereal, float } => {
                 let inner = real_solve_code(&to_maxima(equation), variable, *use_solvereal);
                 if *float { format!("float({inner})") } else { inner }
@@ -422,12 +417,22 @@ pub(crate) fn render_definition(def: &DefinitionAst) -> String {
     }
 }
 
+/// `solve` with simplified answers: `radcan` cancels `log(8)/log(2)` to `3`,
+/// and `logcontract` keeps a logarithm that does not simplify combined
+/// (`log(10)/log(2)`). If simplification fails, the raw solution is kept.
+fn simplified_solve(equation: &str, variable: &str) -> String {
+    format!(
+        "block([_q: solve({equation},{variable})], if _q=[] then [] else block([_r: errcatch(logcontract(radcan(_q)))], if _r=[] then _q else first(_r)))"
+    )
+}
+
 fn real_solve_code(equation: &str, variable: &str, use_solvereal: bool) -> String {
     if use_solvereal {
         return format!("solvereal({equation},{variable})");
     }
+    let solved = simplified_solve(equation, variable);
     format!(
-        "block([_s: solve({equation},{variable})], _s: if _s=[] then [] else sublist(_s, lambda([_e], freeof(%i, rhs(_e)))), sublist(_s, lambda([_e2], block([_c: errcatch(ev({equation},{variable}=rhs(_e2)))], _c # [] and first(_c) # false))))"
+        "block([_s: {solved}], _s: if _s=[] then [] else sublist(_s, lambda([_e], freeof(%i, rhs(_e)))), sublist(_s, lambda([_e2], block([_c: errcatch(ev({equation},{variable}=rhs(_e2)))], _c # [] and first(_c) # false))))"
     )
 }
 
@@ -461,9 +466,12 @@ mod tests {
     #[test]
     fn builds_typed_commands() {
         let eq = Expr::relation(RelationOp::Eq, Expr::binary(BinaryOp::Pow, Expr::symbol("x"), Expr::number("2")), Expr::number("4"));
-        assert_eq!(MaximaCommand::solve(eq.clone(), "x").to_maxima(), "solve(x^2 = 4,x)");
-        assert!(MaximaCommand::real_solve(eq.clone(), "x", false, false).to_maxima().starts_with("block([_s: solve(x^2 = 4,x)]"));
+        let solved = MaximaCommand::solve(eq.clone(), "x").to_maxima();
+        assert!(solved.starts_with("block([_q: solve(x^2 = 4,x)], if _q=[] then [] else block([_r: errcatch(logcontract(radcan(_q)))],"), "{solved}");
+        let real = MaximaCommand::real_solve(eq.clone(), "x", false, false).to_maxima();
+        assert!(real.starts_with("block([_s: block([_q: solve(x^2 = 4,x)]"), "{real}");
         assert!(MaximaCommand::real_solve(eq.clone(), "x", false, true).to_maxima().starts_with("float(block("));
+        assert_eq!(to_maxima(&Expr::call("ln", vec![Expr::symbol("x")])), "log(x)");
         assert_eq!(
             MaximaCommand::poly_solve(Expr::relation(RelationOp::Gt, Expr::symbol("x"), Expr::number("0")), "x").to_maxima(),
             "to_poly_solve([x > 0],[x])"

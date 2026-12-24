@@ -305,17 +305,9 @@ pub(crate) fn pick_var(s: &Session, v: &Value, expr: &Expr) -> Result<VarPick, C
     if validate_ast(expr, &defined).is_err() {
         return Ok(VarPick::One("x".to_string()));
     }
-    let vars: Vec<String> = expr
-        .free_variables()
-        .into_iter()
-        .filter(|v| check_var_name(v).is_ok())
-        .filter(|v| {
-            !d.iter().any(|def| {
-                let lhs = def_lhs(def);
-                !lhs.contains('(') && lhs == v
-            })
-        })
-        .collect();
+    let constants = defined_constants(&d);
+    let vars: Vec<String> =
+        expr.free_variables().into_iter().filter(|v| check_var_name(v).is_ok()).filter(|v| !constants.contains(&v.as_str())).collect();
     if let [one] = vars.as_slice() {
         return Ok(VarPick::One(one.clone()));
     }
@@ -603,12 +595,101 @@ fn is_green_node(n: &MNode) -> bool {
 }
 
 /// WordMat-style multiplication dot. Applied to computed answers
-/// (never to LaTeX code, where `*` must stay literal).
+/// (never to LaTeX code, where `*` must stay literal). Also removes the
+/// redundant `1⋅` factor that `float(...)` adds, and the parentheses around
+/// an atom after a lone minus (`-(sqrt(a))` → `-sqrt(a)`); sums, products
+/// and powers keep theirs.
 fn answer_dots(result: &str) -> String {
     if result.starts_with("$$") {
         return result.to_string();
     }
-    result.replace('*', "\u{22c5}")
+    let dotted = result.replace('*', "\u{22c5}");
+    unwrap_negated_atoms(&drop_one_factors(&dotted))
+}
+
+/// Drop the pointless `1⋅` factor from a computed answer: `1⋅x^2` → `x^2`,
+/// `-1⋅b⋅x` → `-b⋅x`. A `1⋅` glued to a name, digit, decimal point or `^`
+/// belongs to a larger token (`a1⋅x`, `x^1⋅y`) and stays.
+fn drop_one_factors(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("1\u{22c5}") {
+        let before = &rest[..pos];
+        out.push_str(before);
+        let keep = before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '^');
+        if keep {
+            out.push_str("1\u{22c5}");
+        }
+        rest = &rest[pos + "1\u{22c5}".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `-(sqrt(a))` → `-sqrt(a)`: a lone atom (a name, a number or a function
+/// call) needs no parentheses after a minus. Sums, products and powers keep
+/// theirs: `-(a+b)`, `-(a⋅b)` and `-(a^2)` stay as they are. Nested forms
+/// unwrap too: `-(sqrt(-(a)))` → `-sqrt(-a)`.
+fn unwrap_negated_atoms(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("-(") {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos + 2..];
+        let mut depth = 1usize;
+        let mut close = None;
+        for (i, ch) in tail.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = close else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let inner = unwrap_negated_atoms(&tail[..end]);
+        if is_lone_atom(&inner) {
+            out.push('-');
+            out.push_str(&inner);
+        } else {
+            out.push_str("-(");
+            out.push_str(&inner);
+            out.push(')');
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// True for one name, number or function call with no top-level operator
+/// and no top-level space: `x`, `2`, `sqrt(a)`, `sqrt(x+1)`.
+fn is_lone_atom(inner: &str) -> bool {
+    if inner.is_empty() || inner.starts_with(' ') || inner.ends_with(' ') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for ch in inner.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => {
+                if matches!(ch, '+' | '-' | '*' | '/' | '^' | '\u{22c5}' | '=' | '<' | '>' | ',' | ' ' | '\t') {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Display pipeline for computed answers (school notation, Danish):
@@ -635,6 +716,11 @@ fn pretty_answer(result: &str) -> String {
         }
     }
     s = unbigfloat(&s);
+    s = expand_small_exponents(&s);
+    // ezunits puts a unit marker between value and unit: `25/18 ` m/s`.
+    s = s.replace(" ` ", " ");
+    // Trim before `%pi`/`%e` become Unicode: trim_float_zeros walks bytes.
+    s = trim_float_zeros(&s);
     s = unpercent_consts(&s);
     answer_dots(&s)
 }
@@ -662,6 +748,70 @@ pub(crate) fn unbigfloat(s: &str) -> String {
                 }
                 out.push('e');
                 out.push_str(&s[i + 1..j]);
+                i = j;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// `7.390851e-1` → `0.7390851`: small negative exponents become plain
+/// decimals for school display (`1.0e-9` keeps the exponent form).
+fn expand_small_exponents(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'e' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            let mut start = i;
+            while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+                start -= 1;
+            }
+            let boundary = start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'.');
+            let mantissa = &s[start..i];
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if boundary
+                && mantissa.bytes().any(|b| b.is_ascii_digit())
+                && j > i + 2
+                && let Ok(exp) = s[i + 2..j].parse::<usize>()
+                && exp <= 6
+            {
+                let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+                let int_len = mantissa.split('.').next().map_or(0, str::len) as isize;
+                let shifted = int_len - exp as isize;
+                let mut plain = String::new();
+                if shifted > 0 {
+                    let at = shifted as usize;
+                    if at < digits.len() {
+                        plain.push_str(&digits[..at]);
+                        plain.push('.');
+                        plain.push_str(&digits[at..]);
+                    } else {
+                        plain.push_str(&digits);
+                    }
+                } else {
+                    plain.push_str("0.");
+                    for _ in 0..(-shifted) {
+                        plain.push('0');
+                    }
+                    plain.push_str(&digits);
+                }
+                while plain.ends_with('0') && plain.contains('.') {
+                    plain.pop();
+                }
+                if plain.ends_with('.') {
+                    plain.pop();
+                }
+                // The mantissa was already copied to `out`; replace it.
+                out.truncate(out.len() - mantissa.len());
+                out.push_str(&plain);
                 i = j;
                 continue;
             }
@@ -903,19 +1053,6 @@ fn unary(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
     }
 }
 
-/// Like unary, but commas inside brackets stay separators (matrices,
-/// data lists) — Danish decimals there need a dot.
-fn unary_shallow(s: &mut Session, maxima_fn: &str, what: &str) -> CmdResult {
-    let (input, target) = math_input(s)?;
-    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
-    let expr = parse_checked(input.trim(), &allowed)?;
-    let cmd = MaximaCommand::call(maxima_fn, vec![expr]);
-    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
-        Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not {what}"))).into()),
-    }
-}
-
 /// WordMat-style simplify: run several methods, keep the shortest answer.
 fn simplify_best(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
@@ -965,36 +1102,37 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
     let use_solvereal = solvereal_path().is_some();
     let mut cmds = Vec::new();
     for branch in expr.expand_plus_minus()? {
-        let cmd = if branch.is_inequality() {
+        let entry = if branch.is_inequality() {
             let var = match pick_var(s, v, &branch)? {
                 VarPick::One(var) => var,
                 VarPick::Many(vars) => return ask_var(s, "math.beregn", vars),
             };
-            MaximaCommand::poly_solve(branch, var)
+            let cmd = MaximaCommand::poly_solve(branch, var.clone());
+            (cmd, Some(var))
         } else if branch.is_equation() {
             let var = match pick_var(s, v, &branch)? {
                 VarPick::One(var) => var,
                 VarPick::Many(vars) => return ask_var(s, "math.beregn", vars),
             };
-            MaximaCommand::real_solve(branch, var, use_solvereal, !exact)
+            let cmd = MaximaCommand::real_solve(branch, var.clone(), use_solvereal, !exact);
+            (cmd, Some(var))
         } else if exact {
-            MaximaCommand::eval(branch)
+            (MaximaCommand::eval(branch), None)
         } else {
-            MaximaCommand::float(branch)
+            (MaximaCommand::float(branch), None)
         };
-        cmds.push(cmd);
+        cmds.push(entry);
     }
     let pre = base_prelude();
     let mut out = Vec::new();
     let mut last_err: Option<MaximaError> = None;
-    for c in &cmds {
-        match run_prepared(s, &pre, &d, c) {
-            Ok(r) => push_unique(&mut out, r),
-            Err(e) => last_err = Some(e),
-        }
+    let mut restated: Option<String> = None;
+    for (c, var) in &cmds {
+        let result = run_prepared(s, &pre, &d, c);
+        collect_solution(&mut out, &mut restated, &mut last_err, var.as_deref(), result);
     }
     if out.is_empty() {
-        return Err(last_maxima_error(last_err, "Could not calculate"));
+        return Err(no_solution_error("Could not calculate", restated, last_err));
     }
     apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
 }
@@ -1116,13 +1254,14 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
     if parts.len() != 4 || parts[0].trim() == "NONE" {
         return Err(MathError::solve("No linear or quadratic form in this variable; use Isolate").into());
     }
-    let (a, p, q, d2) = (parts[0].trim(), parts[1].trim(), parts[2].trim(), parts[3].trim());
+    let (a, p, q, d2) =
+        (trim_float_zeros(parts[0].trim()), trim_float_zeros(parts[1].trim()), trim_float_zeros(parts[2].trim()), trim_float_zeros(parts[3].trim()));
     // The verified answer — steps must agree with it or not show.
     let ans_cmd = MaximaCommand::real_solve(expr_ast.clone(), var.clone(), solvereal_path().is_some(), false);
     let ans_raw = run_prepared(s, &base_prelude(), &d, &ans_cmd).map_err(|e| MathError::Maxima(e.with_context("Could not solve")))?;
     if a == "0" {
-        let m = p;
-        let k = neg_coeff(q);
+        let m = p.as_str();
+        let k = neg_coeff(&q);
         let roots = answer_roots(&var, &ans_raw);
         let Some([root]) = roots.as_deref().map(AsRef::as_ref) else {
             return Err(MathError::solve("Real solve disagrees with the linear form; use Isolate").into());
@@ -1146,7 +1285,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
         }
         let shown: Vec<String> = roots.iter().map(|r| pretty_answer(r)).collect();
         let answer = if shown.is_empty() { "no real solution".to_string() } else { shown.join(" eller ") };
-        let steps = quad_steps_text(raw, &var, a, p, q, d2, &shown);
+        let steps = quad_steps_text(raw, &var, &a, &p, &q, &d2, &shown);
         apply_steps(s, &steps, &answer)
     }
 }
@@ -1166,6 +1305,34 @@ fn answer_roots(var: &str, ans: &str) -> Option<Vec<String>> {
         out.push(r.trim().to_string());
     }
     Some(out)
+}
+
+/// True when a solver answer still contains the solved variable, like
+/// `[x = cos(x)]` from `solve(cos(x)=x,x)`: the equation restated, not a
+/// numeric solution.
+fn answer_restates_var(var: &str, ans: &str) -> bool {
+    answer_roots(var, ans).is_some_and(|roots| roots.iter().any(|rhs| mentions_name(rhs, var)))
+}
+
+/// True when `name` occurs in `s` as a whole identifier (`x` in `cos(x)`,
+/// but not in `x1`, `max` or Maxima's `%e`).
+fn mentions_name(s: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let is_name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '%';
+    let mut from = 0;
+    while let Some(pos) = s[from..].find(name) {
+        let start = from + pos;
+        let end = start + name.len();
+        let before_ok = s[..start].chars().next_back().is_none_or(|c| !is_name_char(c));
+        let after_ok = s[end..].chars().next().is_none_or(|c| !is_name_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 /// Insert the steps as text paragraphs in place of the selection; the
@@ -1419,6 +1586,32 @@ fn push_unique(out: &mut Vec<String>, result: String) {
     }
 }
 
+/// Collect one branch result. A restated equation (`[x = cos(x)]`) is not a
+/// solution: it is kept aside so the caller can report an error if no branch
+/// produced a real answer.
+fn collect_solution(
+    out: &mut Vec<String>,
+    restated: &mut Option<String>,
+    last_err: &mut Option<MaximaError>,
+    solved: Option<&str>,
+    result: Result<String, MaximaError>,
+) {
+    match result {
+        Ok(r) if solved.is_some_and(|v| answer_restates_var(v, &r)) => *restated = Some(r),
+        Ok(r) => push_unique(out, r),
+        Err(e) => *last_err = Some(e),
+    }
+}
+
+/// Error for a command where every branch failed; a restated equation gets
+/// its own message instead of being shown as an answer.
+fn no_solution_error(context: &str, restated: Option<String>, last_err: Option<MaximaError>) -> CmdError {
+    match restated {
+        Some(r) => MathError::solve(format!("{context}: Maxima only restated the equation as {r}")).into(),
+        None => last_maxima_error(last_err, context),
+    }
+}
+
 /// Run one typed command. Inequalities need the `to_poly_solve` package;
 /// all other commands use the caller's prelude unchanged.
 fn run_prepared(s: &Session, pre: &[String], defs: &[String], cmd: &MaximaCommand) -> Result<String, MaximaError> {
@@ -1427,7 +1620,7 @@ fn run_prepared(s: &Session, pre: &[String], defs: &[String], cmd: &MaximaComman
     // call does not wait for the timeout. Everything else refuses and stops
     // at once if Maxima wants an answer it cannot know.
     let questions = if matches!(cmd, MaximaCommand::Solve { .. } | MaximaCommand::SolveNumeric { .. } | MaximaCommand::RealSolve { .. }) {
-        SignQuestions::AssumeZero
+        SignQuestions::AnswerSigns
     } else {
         SignQuestions::Refuse
     };
@@ -1452,49 +1645,71 @@ fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
             VarPick::One(var) => var,
             VarPick::Many(vars) => return ask_var(s, "math.solve", vars),
         };
-        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::solve(eq, var) });
+        let cmd = if eq.is_inequality() { MaximaCommand::poly_solve(eq, var.clone()) } else { MaximaCommand::solve(eq, var.clone()) };
+        cmds.push((cmd, var));
     }
     let pre = base_prelude();
     let mut out = Vec::new();
     let mut last_err: Option<MaximaError> = None;
-    for c in &cmds {
-        match run_prepared(s, &pre, &d, c) {
-            Ok(r) => push_unique(&mut out, r),
-            Err(e) => last_err = Some(e),
-        }
+    let mut restated: Option<String> = None;
+    for (c, var) in &cmds {
+        let result = run_prepared(s, &pre, &d, c);
+        collect_solution(&mut out, &mut restated, &mut last_err, Some(var), result);
     }
     if out.is_empty() {
-        return Err(last_maxima_error(last_err, "Could not solve"));
+        return Err(no_solution_error("Could not solve", restated, last_err));
     }
     apply_result(s, target, input.trim(), &out.join(" or "))
 }
 
-/// Solve numeric: nsolve when SolveReal is installed, else floated solve.
+/// Solve numeric. With SolveReal installed, a one-variable equation uses
+/// Maxima's `nsolve`; equations with other symbols use a floated real solve,
+/// because `nsolve` refuses them and returns the equation unchanged. Every
+/// `nsolve` answer is checked to be `var = …` before it is used; anything
+/// else falls back to the verified real solve. An answer that still contains
+/// the solved variable (`[x = cos(x)]` for `cos(x) = x` without SolveReal)
+/// is the equation restated, not a solution, and is an error.
 fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let expr = parse_school_checked(input.trim(), &allowed)?;
     let use_solvereal = solvereal_path().is_some();
-    let mut cmds = Vec::new();
+    let constants = defined_constants(&d);
+    let pre = base_prelude();
+    let mut out = Vec::new();
+    let mut last_err: Option<MaximaError> = None;
+    let mut restated: Option<String> = None;
     for branch in expr.expand_plus_minus()? {
         let eq = branch.into_equation();
         let var = match pick_var(s, v, &eq)? {
             VarPick::One(var) => var,
             VarPick::Many(vars) => return ask_var(s, "math.solvenum", vars),
         };
-        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::solve_numeric(eq, var, use_solvereal) });
-    }
-    let pre = base_prelude();
-    let mut out = Vec::new();
-    let mut last_err: Option<MaximaError> = None;
-    for c in &cmds {
-        match run_prepared(s, &pre, &d, c) {
-            Ok(r) => push_unique(&mut out, r),
-            Err(e) => last_err = Some(e),
-        }
+        let solved = var.clone();
+        let result = if eq.is_inequality() {
+            run_prepared(s, &pre, &d, &MaximaCommand::poly_solve(eq, var))
+        } else {
+            let one_unknown = eq.free_variables().into_iter().all(|name| name == var || constants.contains(&name.as_str()));
+            if use_solvereal && one_unknown {
+                let numeric = run_prepared(s, &pre, &d, &MaximaCommand::solve_numeric(eq.clone(), var.clone()));
+                let usable = matches!(&numeric, Ok(r) if answer_roots(&var, r).is_some());
+                if usable {
+                    numeric
+                } else {
+                    let retry = match &numeric {
+                        Ok(_) => true,
+                        Err(e) => e.kind() == crate::maxima::MaximaErrorKind::Evaluation,
+                    };
+                    if retry { run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq, var, true, true)) } else { numeric }
+                }
+            } else {
+                run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq, var, use_solvereal, true))
+            }
+        };
+        collect_solution(&mut out, &mut restated, &mut last_err, Some(&solved), result);
     }
     if out.is_empty() {
-        return Err(last_maxima_error(last_err, "Could not solve numerically"));
+        return Err(no_solution_error("Could not solve numerically", restated, last_err));
     }
     apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
 }
@@ -1519,15 +1734,12 @@ fn ligningssystem(s: &mut Session, _: &Value) -> CmdResult {
     // All variables across the system come from the AST. Only plain names are
     // accepted: the list is interpolated into `linsolve`. Defined constants
     // (e.g. `g := 9.82`) supply values and are not unknowns.
+    let constants = defined_constants(&d);
     let mut vars: Vec<String> = Vec::new();
     for e in &eqs {
         for raw_var in e.free_variables() {
             let Ok(w) = check_var_name(&raw_var) else { continue };
-            let is_defined_const = d.iter().any(|def| {
-                let lhs = def_lhs(def);
-                !lhs.contains('(') && lhs == w
-            });
-            if !is_defined_const && !vars.iter().any(|v| v == &w) {
+            if !constants.contains(&w.as_str()) && !vars.iter().any(|v| v == &w) {
                 vars.push(w);
             }
         }
@@ -1686,6 +1898,12 @@ fn nyligning(s: &mut Session, _: &Value) -> CmdResult {
 pub(crate) fn def_names(s: &Session) -> Vec<String> {
     validated_defs(s).names
 }
+/// Plain constant names from validated definitions (`g : 9.82`); function
+/// definitions (`f(x) := …`) are not constants.
+fn defined_constants(defs: &[String]) -> Vec<&str> {
+    defs.iter().map(|def| def_lhs(def)).filter(|lhs| !lhs.contains('(')).collect()
+}
+
 /// Left-hand side of a stored definition, whatever the assignment shape.
 fn def_lhs(d: &str) -> &str {
     let d = d.trim();
@@ -1854,10 +2072,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("math.expand", "Expand", "Math › Rewrite", |s, _| unary(s, "expand", "udvide")).params("{}"),
         CommandSpec::new("math.factor", "Factor", "Math › Rewrite", |s, _| unary(s, "factor", "faktorisere")).params("{}"),
         CommandSpec::new("math.latex", "To LaTeX", "Math › LaTeX", |s, _| unary_tex(s, &Value::Null)).params("{}"),
-        CommandSpec::new("math.determinant", "Determinant", "Math › Matrix", |s, _| unary_shallow(s, "determinant", "beregne determinant"))
-            .params("{}"),
-        CommandSpec::new("math.invers", "Inverse", "Math › Matrix", |s, _| unary_shallow(s, "invert", "invertere")).params("{}"),
-        CommandSpec::new("math.egenvaerdier", "Eigenvalues", "Math › Matrix", |s, _| unary_shallow(s, "eigenvalues", "eigenvalues")).params("{}"),
+        CommandSpec::new("math.determinant", "Determinant", "Math › Matrix", |s, _| unary(s, "determinant", "beregne determinant")).params("{}"),
+        CommandSpec::new("math.invers", "Inverse", "Math › Matrix", |s, _| unary(s, "invert", "invertere")).params("{}"),
+        CommandSpec::new("math.egenvaerdier", "Eigenvalues", "Math › Matrix", |s, _| unary(s, "eigenvalues", "eigenvalues")).params("{}"),
         CommandSpec::new("math.ligningssystem", "Solve system", "Math › Matrix", ligningssystem).params("{}"),
         CommandSpec::new("math.graense", "Limit", "Math › Calculus", graense).params("{}"),
         CommandSpec::new("math.taylor", "Taylor series", "Math › Calculus", taylor).params("{}"),
@@ -1928,10 +2145,14 @@ mod tests {
     #[test]
     #[ignore]
     fn math_enhed_converts_units() {
-        let mut s = s();
-        select_all(&mut s, "5 km/h to m/s");
-        run(&mut s, "math.enhed", json!({}));
-        assert_eq!(text(&s), "5 km/h to m/s = 25/18 ` m/s");
+        let mut exact = s();
+        select_all(&mut exact, "5 km/h to m/s");
+        run(&mut exact, "math.enhed", json!({}));
+        assert_eq!(text(&exact), "5 km/h to m/s = 25/18 m/s");
+        let mut float = s();
+        select_all(&mut float, "2,5 km to m");
+        run(&mut float, "math.enhed", json!({"float": true}));
+        assert_eq!(text(&float), "2,5 km to m = 2500 m");
     }
 
     #[test]
@@ -2054,6 +2275,13 @@ mod tests {
         assert_eq!(pretty_answer(&"y = %e^x⋅%c".replace('⋅', "*")), "y = e^x⋅C");
         assert_eq!(pretty_answer("%pi"), "π");
         assert_eq!(pretty_answer("a*b"), "a⋅b");
+        assert_eq!(pretty_answer(&trim_float_zeros("[x = -(1.0*sqrt(a)),x = sqrt(a)]")), "[x = -sqrt(a),x = sqrt(a)]");
+        assert_eq!(pretty_answer(&trim_float_zeros("[y = 1.0-1.0*x^2]")), "[y = 1-x^2]");
+        assert_eq!(pretty_answer("[x = 7.390851e-1]"), "[x = 0.7390851]");
+        assert_eq!(pretty_answer("[x = 5.0e-1]"), "[x = 0.5]");
+        assert_eq!(pretty_answer("[x = 1.0e-9]"), "[x = 1e-9]");
+        assert_eq!(pretty_answer("2500.0 ` m"), "2500 m");
+        assert_eq!(pretty_answer("25/18 ` m/s"), "25/18 m/s");
     }
 
     #[test]
@@ -2604,6 +2832,27 @@ mod tests {
     }
 
     #[test]
+    fn answer_dots_drops_one_factors_and_lone_minus_parentheses() {
+        assert_eq!(answer_dots("-(1*sqrt(a))"), "-sqrt(a)");
+        assert_eq!(answer_dots("1*x^2"), "x^2");
+        assert_eq!(answer_dots("-(a*x^2)-1*b*x"), "-(a⋅x^2)-b⋅x");
+        // Names, digits, powers and products keep their factors and parentheses.
+        assert_eq!(answer_dots("a1*x"), "a1⋅x");
+        assert_eq!(answer_dots("11*x"), "11⋅x");
+        assert_eq!(answer_dots("x^1*y"), "x^1⋅y");
+        assert_eq!(answer_dots("-(a+b)"), "-(a+b)");
+        assert_eq!(answer_dots("-(a*b)"), "-(a⋅b)");
+        assert_eq!(answer_dots("-(x^2)"), "-(x^2)");
+        // A function call is one atom, even with a sum inside its own parentheses.
+        assert_eq!(answer_dots("-(sqrt(x+1))"), "-sqrt(x+1)");
+        assert_eq!(answer_dots("-(1*(x+1))"), "-(x+1)");
+        // Nested lone atoms unwrap too: float(solve(...)) gives -(sqrt(-(a))).
+        assert_eq!(answer_dots("-(sqrt(-(a)))"), "-sqrt(-a)");
+        assert_eq!(answer_dots("sqrt(-(a))"), "sqrt(-a)");
+        assert_eq!(answer_dots("-(a-(b))"), "-(a-b)");
+    }
+
+    #[test]
     fn exact_decimal_toggle_flips_flag() {
         let mut s = s();
         assert!(!s.math_decimal);
@@ -2743,6 +2992,164 @@ mod tests {
         let err = integrate.run("math.integrate", &json!({"var": "x"})).unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "integrate took {:?}", started.elapsed());
         assert!(err.to_string().contains("Is n equal to -1?"), "{err}");
+    }
+
+    #[test]
+    #[ignore]
+    fn solvenum_answers_symbolic_and_numeric_equations() {
+        // With SolveReal installed, nsolve refused equations with another
+        // symbol and returned the equation unchanged; the answer is now a
+        // floated real solve. Redundant 1⋅ factors from float are gone too.
+        let mut symbolic = s();
+        select_all(&mut symbolic, "x^2 = a");
+        run(&mut symbolic, "math.solvenum", json!({"var": "x"}));
+        let out = text(&symbolic);
+        let ans = out.strip_prefix("x^2 = a = ").unwrap_or("");
+        assert!(ans.contains("x = -sqrt(a)") && ans.contains("x = sqrt(a)"), "got {out}");
+        assert!(!out.contains("1⋅"), "redundant one factor: {out}");
+
+        let mut two_vars = s();
+        select_all(&mut two_vars, "x^2 + y = 1");
+        run(&mut two_vars, "math.solvenum", json!({"var": "y"}));
+        let out = text(&two_vars);
+        let ans = out.strip_prefix("x^2 + y = 1 = ").unwrap_or("");
+        assert!(ans.contains("y = 1") && ans.contains("x^2"), "got {out}");
+        assert!(!ans.contains("x^2 + y = 1"), "the equation was echoed: {out}");
+
+        let mut quadratic = s();
+        select_all(&mut quadratic, "x^2 = 4");
+        run(&mut quadratic, "math.solvenum", json!({}));
+        let out = text(&quadratic);
+        assert!(out.contains("x = -2") && out.contains("x = 2"), "got {out}");
+
+        let mut none = s();
+        select_all(&mut none, "x^2 = -1");
+        run(&mut none, "math.solvenum", json!({}));
+        assert!(text(&none).contains("no real solution"), "got {}", text(&none));
+
+        if solvereal_path().is_some() {
+            let mut cosine = s();
+            select_all(&mut cosine, "cos(x) = x");
+            run(&mut cosine, "math.solvenum", json!({"var": "x"}));
+            let out = text(&cosine);
+            assert!(out.contains("7.390851") || out.contains("0.739"), "got {out}");
+        } else {
+            // Without SolveReal, solve() only restates cos(x) = x; that is
+            // not a numeric answer.
+            let mut cosine = s();
+            select_all(&mut cosine, "cos(x) = x");
+            let err = cosine.run("math.solvenum", &json!({"var": "x"})).unwrap_err();
+            assert!(err.to_string().contains("only restated the equation"), "{err}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn printed_question_is_not_a_maxima_prompt() {
+        // Raw output that starts with "Is " and ends with "?" has no blank
+        // line after it and must not be taken for an interactive prompt.
+        let mut session = s();
+        let result = session.run("math.maxima", &json!({"cmd": "print(\"Is 2+2 = 4?\")"}));
+        assert!(result.is_ok(), "printed Is-text was taken for a prompt: {result:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn solvers_answer_two_way_sign_question() {
+        // 1/sqrt(x) = a asks "Is a positive or negative?"; zero does not
+        // answer that form, pos does.
+        for cmd in ["math.isoler", "math.solve", "math.solvenum"] {
+            let mut s = s();
+            select_all(&mut s, "1/sqrt(x)=a");
+            let started = std::time::Instant::now();
+            run(&mut s, cmd, json!({"var": "x"}));
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "{cmd} took {:?}", started.elapsed());
+            let out = text(&s);
+            assert!(out.contains("x = 1/a^2"), "{cmd}: {out}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn school_euler_e_and_ln_work_in_commands() {
+        let mut calc = s();
+        select_all(&mut calc, "ln(e)");
+        run(&mut calc, "math.beregn", json!({}));
+        assert_eq!(text(&calc), "ln(e) = 1");
+
+        let mut diff = s();
+        select_all(&mut diff, "ln(x)");
+        run(&mut diff, "math.diff", json!({}));
+        assert_eq!(text(&diff), "ln(x) = 1/x");
+
+        let mut solve = s();
+        select_all(&mut solve, "e^x=2");
+        run(&mut solve, "math.solve", json!({}));
+        let out = text(&solve);
+        assert!(out.contains("x = log(2)"), "got {out}");
+
+        let mut num = s();
+        select_all(&mut num, "e^x=2");
+        run(&mut num, "math.solvenum", json!({}));
+        let out = text(&num);
+        assert!(out.contains("0.693147"), "got {out}");
+        assert!(!out.contains("log(e)"), "Euler e leaked as a symbol: {out}");
+    }
+
+    #[test]
+    #[ignore]
+    fn solve_simplifies_logarithm_answers() {
+        // Exponential equations come back simplified: 2^x=8 → x = 3 instead
+        // of log(8)/log(2).
+        for cmd in ["math.solve", "math.isoler", "math.beregn", "math.solvenum"] {
+            let mut session = s();
+            select_all(&mut session, "2^x=8");
+            run(&mut session, cmd, json!({}));
+            let out = text(&session);
+            assert!(out.ends_with("[x = 3]"), "{cmd}: {out}");
+            assert!(!out.contains("log("), "{cmd}: {out}");
+        }
+        // An answer that does not simplify keeps the readable log form.
+        let mut ten = s();
+        select_all(&mut ten, "2^x=10");
+        run(&mut ten, "math.solve", json!({}));
+        assert!(text(&ten).contains("x = log(10)/log(2)"), "got {}", text(&ten));
+
+        let mut shifted = s();
+        select_all(&mut shifted, "2^(x+1)=8");
+        run(&mut shifted, "math.solve", json!({}));
+        assert!(text(&shifted).contains("x = 2"), "got {}", text(&shifted));
+
+        let mut quad = s();
+        select_all(&mut quad, "x^2=9");
+        run(&mut quad, "math.solve", json!({}));
+        let out = text(&quad);
+        assert!(out.contains("x = -3") && out.contains("x = 3"), "got {out}");
+
+        // A restated equation is still an error.
+        let mut restated = s();
+        select_all(&mut restated, "cos(x)=x");
+        let err = restated.run("math.solve", &json!({"var": "x"})).unwrap_err();
+        assert!(err.to_string().contains("only restated the equation"), "got {err}");
+    }
+
+    #[test]
+    #[ignore]
+    fn restated_equation_is_an_error_for_solve_and_calculate() {
+        let mut solve = s();
+        select_all(&mut solve, "cos(x) = x");
+        let err = solve.run("math.solve", &json!({"var": "x"})).unwrap_err();
+        assert!(err.to_string().contains("only restated the equation"), "solve: {err}");
+
+        let mut calc = s();
+        select_all(&mut calc, "cos(x) = x");
+        if solvereal_path().is_some() {
+            run(&mut calc, "math.beregn", json!({"var": "x"}));
+            assert!(text(&calc).contains("0.739"), "got {}", text(&calc));
+        } else {
+            let err = calc.run("math.beregn", &json!({"var": "x"})).unwrap_err();
+            assert!(err.to_string().contains("only restated the equation"), "beregn: {err}");
+        }
     }
 
     #[test]
@@ -2936,6 +3343,19 @@ mod tests {
         // A foreign-free variable in the answer (or a malformed form) is not ours.
         assert_eq!(answer_roots("x", "[y = 2]"), None);
         assert_eq!(answer_roots("x", "garbage"), None);
+    }
+
+    #[test]
+    fn answer_restates_var_flags_an_equation_echoed_as_answer() {
+        assert!(answer_restates_var("x", "[x = cos(x)]"));
+        assert!(answer_restates_var("y", "[y = y^2 - 1]"));
+        assert!(!answer_restates_var("x", "[]"));
+        assert!(!answer_restates_var("x", "[x = 2,x = -3]"));
+        assert!(!answer_restates_var("x", "[x = 1/a^2]"));
+        assert!(!answer_restates_var("x", "[x = x1 + 2]"));
+        assert!(!answer_restates_var("e", "[e = %e]"));
+        assert!(answer_restates_var("x", "[x = %e^x]"));
+        assert!(!answer_restates_var("x", "garbage"));
     }
 
     #[test]

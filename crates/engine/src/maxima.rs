@@ -75,11 +75,17 @@ pub enum MaximaErrorKind {
 pub(crate) enum SignQuestions {
     /// Stop with an error that quotes the question.
     Refuse,
-    /// Answer each sign question `zero`. Maxima's `solve` only gives up when
-    /// the answer is `neg`, so this lets it finish. `RealSolve` checks the
-    /// candidates against the original equation; plain `solve` and numeric
-    /// solve return Maxima's usual result without that check.
-    AssumeZero,
+    /// Answer each sign question so the solver finishes with the real
+    /// answer. The three-way "positive, negative or zero?" form and the
+    /// restricted "positive or zero?", "negative or zero?" and "zero or
+    /// nonzero?" forms accept `zero`; "positive or negative?" rejects
+    /// `zero`, asks again, and then takes `pos` (giving `x = 1/a^2` for
+    /// `1/sqrt(x) = a`). The queued answer lines alternate `zero$` and
+    /// `pos$`, so any mix of those forms is answered. `neg` can leave the
+    /// equation unsolved. `RealSolve` checks the candidates against the
+    /// original equation; plain `solve` and numeric solve return Maxima's
+    /// usual result without that check.
+    AnswerSigns,
 }
 
 impl MaximaError {
@@ -386,9 +392,9 @@ mod imp {
     const EVENT_CHUNK: usize = 8 * 1024;
     /// Bounded queue between the pipe readers and the request thread.
     const EVENT_QUEUE: usize = 64;
-    /// Harmless `zero$` statements queued after a solver command. Maxima
-    /// reads the next input line as its answer when `solve` asks a sign
-    /// question; any line not used as an answer is a suppressed no-op.
+    /// Answer lines queued after a solver command, alternating `zero$` and
+    /// `pos$`. Maxima reads the next input line as its answer when it asks a
+    /// sign question; any line not used as an answer is a suppressed no-op.
     const SIGN_ANSWER_LINES: usize = 8;
     /// Lines allowed for one question prompt; Maxima wraps a long prompt
     /// onto indented continuation lines.
@@ -894,13 +900,16 @@ mod imp {
             RequestKind::Batch(cmd) => {
                 let cmd = cmd.trim().trim_end_matches(';');
                 script.push_str(&format!("MC_RES:{sentinel}$\nMC_RES:({cmd})$"));
-                if questions == SignQuestions::AssumeZero {
-                    // Maxima reads the next input line as the answer when a
-                    // solver asks "Is ... positive, negative or zero?".
-                    // `zero$` is that answer and, when nothing is asked, a
-                    // suppressed statement without side effects.
-                    for _ in 0..SIGN_ANSWER_LINES {
-                        script.push_str("\nzero$");
+                if questions == SignQuestions::AnswerSigns {
+                    // Maxima reads the next input line as its answer when a
+                    // solver asks a sign question. The queue alternates
+                    // `zero$` and `pos$`: the three-way form and the
+                    // restricted forms except "positive or negative?" accept
+                    // `zero`, while "positive or negative?" rejects it, asks
+                    // again and then accepts `pos`. Unused lines are
+                    // suppressed statements without side effects.
+                    for i in 0..SIGN_ANSWER_LINES {
+                        script.push_str(if i % 2 == 0 { "\nzero$" } else { "\npos$" });
                     }
                 }
                 script.push_str(&format!("\nprint(\"{marker}\",MC_RES)$\n"));
@@ -931,9 +940,11 @@ mod imp {
     }
 
     /// Next complete Maxima question (`Is … ?`) in `stdout` from `scanned`
-    /// on. Maxima wraps a long prompt onto indented continuation lines; the
-    /// lines are joined into one question. A partial prompt stays unscanned
-    /// until the rest arrives. Ordinary output is skipped for good.
+    /// on. Maxima wraps a long prompt onto indented continuation lines and
+    /// follows the prompt with a blank line; the lines are joined into one
+    /// question and the blank line is required, so printed text that happens
+    /// to start with `Is ` is ordinary output. A partial prompt stays
+    /// unscanned until the rest arrives. Ordinary output is skipped for good.
     fn next_question(stdout: &[u8], scanned: &mut usize) -> Option<String> {
         loop {
             let start = *scanned;
@@ -978,8 +989,22 @@ mod imp {
                 complete = line.ends_with(b"?");
             }
             if complete {
-                *scanned = pos;
-                return Some(joined);
+                // A real prompt ends with a blank line; printed text such as
+                // `print("Is 2+2 = 4?")` is followed by ordinary output.
+                let Some(rest) = stdout.get(pos..) else {
+                    *scanned = start;
+                    return None;
+                };
+                let Some(newline) = rest.iter().position(|byte| *byte == b'\n') else {
+                    *scanned = start;
+                    return None;
+                };
+                if rest[..newline].trim_ascii().is_empty() {
+                    *scanned = pos + newline + 1;
+                    return Some(joined);
+                }
+                *scanned = start + first_newline + 1;
+                continue;
             }
             if wait {
                 // Keep the prompt start for the next chunk.
@@ -996,19 +1021,23 @@ mod imp {
         }
     }
 
-    /// The sign questions Maxima's solvers ask before inverting a root,
-    /// e.g. "Is 2*a*x+b positive, negative or zero?".
+    /// The sign questions Maxima's solvers ask before inverting a root:
+    /// the three-way "positive, negative or zero?" form and the restricted
+    /// "positive or zero?", "negative or zero?", "positive or negative?"
+    /// and "zero or nonzero?" forms.
     fn is_sign_question(question: &str) -> bool {
-        [" positive, negative or zero?", " positive or zero?", " negative or zero?"].iter().any(|ending| question.ends_with(ending))
+        [" positive, negative or zero?", " positive or zero?", " negative or zero?", " positive or negative?", " zero or nonzero?"]
+            .iter()
+            .any(|ending| question.ends_with(ending))
     }
 
     /// Scan the new stdout bytes for Maxima's interactive questions. A sign
-    /// question is allowed only when the script queued a `zero$` answer for
-    /// it, and the queue has `SIGN_ANSWER_LINES` lines; one more stops the
+    /// question is allowed only when the script queued its answers for it,
+    /// and the queue has `SIGN_ANSWER_LINES` lines; one more stops the
     /// request at once. Any other question stops it at once too.
     fn check_questions(stdout: &[u8], scanned: &mut usize, questions: SignQuestions, answered: &mut usize) -> Option<MaximaError> {
         while let Some(question) = next_question(stdout, scanned) {
-            if questions == SignQuestions::AssumeZero && is_sign_question(&question) {
+            if questions == SignQuestions::AnswerSigns && is_sign_question(&question) {
                 *answered += 1;
                 if *answered <= SIGN_ANSWER_LINES {
                     continue;
@@ -1035,6 +1064,10 @@ mod imp {
         let mut stderr = Vec::new();
         let mut error_seen = false;
         let mut grace_deadline: Option<Instant> = None;
+        // stdout can close before the stderr reader has delivered the child's
+        // last message; give stderr a short grace before reporting the death.
+        let mut stdout_closed = false;
+        let mut close_grace: Option<Instant> = None;
         let mut scanned = 0usize;
         let mut answered = 0usize;
         loop {
@@ -1066,12 +1099,21 @@ mod imp {
             {
                 return Response::Reject(maxima_error(&String::from_utf8_lossy(&stderr)));
             }
+            if stdout_closed
+                && let Some(limit) = close_grace
+                && Instant::now() >= limit
+            {
+                return Response::Dead(process_error(&stderr));
+            }
             let now = Instant::now();
             if now >= deadline {
                 return Response::Fatal(timeout_message(timeout));
             }
             let mut wait = deadline.saturating_duration_since(now).min(CANCEL_POLL);
             if let Some(limit) = grace_deadline {
+                wait = wait.min(limit.saturating_duration_since(now));
+            }
+            if let Some(limit) = close_grace {
                 wait = wait.min(limit.saturating_duration_since(now));
             }
             let Some(events) = running.events.as_ref() else {
@@ -1101,9 +1143,19 @@ mod imp {
                     if error_seen {
                         return Response::Fatal(maxima_error(&String::from_utf8_lossy(&stderr)));
                     }
-                    return Response::Dead(process_error(&stderr));
+                    stdout_closed = true;
+                    if close_grace.is_none() {
+                        close_grace = Some(Instant::now() + STDERR_GRACE);
+                    }
                 }
-                Ok(StreamEvent::ErrClosed) => {}
+                Ok(StreamEvent::ErrClosed) => {
+                    if stdout_closed {
+                        if error_seen {
+                            return Response::Fatal(maxima_error(&String::from_utf8_lossy(&stderr)));
+                        }
+                        return Response::Dead(process_error(&stderr));
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     if error_seen {
@@ -1213,10 +1265,17 @@ mod imp {
             assert_eq!(next_question(out, &mut scanned), None);
             assert!(is_sign_question("Is 2*a*x+b positive, negative or zero?"));
             assert!(is_sign_question("Is y positive or zero?"));
+            assert!(is_sign_question("Is a positive or negative?"));
             assert!(is_sign_question("Is t negative or zero?"));
+            assert!(is_sign_question("Is x + 1 zero or nonzero?"));
             assert!(!is_sign_question("Is x an integer?"));
             let mut partial = 0;
             assert_eq!(next_question(b"Is y positive, neg", &mut partial), None);
+            let mut printed = 0;
+            assert_eq!(next_question(b"Is 2+2 = 4? \nMC_END_1 4\n", &mut printed), None, "printed text is not a prompt");
+            let mut waiting = 0;
+            assert_eq!(next_question(b"Is a positive or negative?\n", &mut waiting), None, "a prompt needs its blank line");
+            assert_eq!(next_question(b"Is a positive or negative?\n\n", &mut waiting).as_deref(), Some("Is a positive or negative?"));
         }
 
         #[cfg(unix)]
@@ -1229,15 +1288,15 @@ mod imp {
             assert!(err.message().contains("Maxima asked a question: Is 2*a*x+b positive, negative or zero?"), "{err}");
             assert!(started.elapsed() < Duration::from_secs(2), "refusing a wrapped prompt took {:?}", started.elapsed());
             let started = std::time::Instant::now();
-            let err = service.batch_with_questions(&[], &[], "ASKODD", SignQuestions::AssumeZero).unwrap_err();
+            let err = service.batch_with_questions(&[], &[], "ASKODD", SignQuestions::AnswerSigns).unwrap_err();
             assert!(err.message().contains("Is xxxx") && err.message().contains("an integer?"), "{err}");
             assert!(started.elapsed() < Duration::from_secs(2), "refusing a wrapped integer question took {:?}", started.elapsed());
-            assert_eq!(service.batch_with_questions(&[], &[], "ASKWRAP", SignQuestions::AssumeZero).expect("answered wrapped sign question"), "4");
+            assert_eq!(service.batch_with_questions(&[], &[], "ASKWRAP", SignQuestions::AnswerSigns).expect("answered wrapped sign question"), "4");
         }
 
         #[test]
         fn wrapped_prompts_are_joined_and_capped_by_the_answer_queue() {
-            let full = b"noise\nIs 2*a*x+b\n    positive, negative or zero?\n\nIs x an integer?\n";
+            let full = b"noise\nIs 2*a*x+b\n    positive, negative or zero?\n\nIs x an integer?\n\n";
             let mut scanned = 0;
             assert_eq!(next_question(&full[..24], &mut scanned), None, "a partial prompt waits for the rest");
             assert_eq!(scanned, 6, "the prompt start stays unscanned");
@@ -1245,7 +1304,7 @@ mod imp {
             assert_eq!(next_question(full, &mut scanned).as_deref(), Some("Is x an integer?"));
             assert_eq!(next_question(full, &mut scanned), None);
             let mut scanned = 0;
-            assert_eq!(next_question(b"Is this plain text\nnext\nIs x an integer?\n", &mut scanned).as_deref(), Some("Is x an integer?"));
+            assert_eq!(next_question(b"Is this plain text\nnext\nIs x an integer?\n\n", &mut scanned).as_deref(), Some("Is x an integer?"));
 
             let mut scanned = 0;
             let mut answered = 0;
@@ -1254,12 +1313,12 @@ mod imp {
                 output.extend_from_slice(format!("Is x{i} positive or zero?\n\n").as_bytes());
             }
             assert_eq!(
-                check_questions(&output[..output.len() - 20], &mut scanned, SignQuestions::AssumeZero, &mut answered),
+                check_questions(&output[..output.len() - 20], &mut scanned, SignQuestions::AnswerSigns, &mut answered),
                 None,
                 "a partial question is not counted"
             );
             let err =
-                check_questions(&output, &mut scanned, SignQuestions::AssumeZero, &mut answered).expect("one question more than queued answers");
+                check_questions(&output, &mut scanned, SignQuestions::AnswerSigns, &mut answered).expect("one question more than queued answers");
             assert!(err.message().contains("too many questions"), "{err}");
             assert_eq!(answered, SIGN_ANSWER_LINES + 1);
         }
@@ -1378,6 +1437,7 @@ fail=@FAIL@
 ask=0
 wrap=0
 odd=0
+two=0
 reply=4
 while IFS= read -r line; do
   case "$line" in
@@ -1387,6 +1447,7 @@ while IFS= read -r line; do
     *FAIL*) fail=1 ;;
     *ASKWRAP*) ask=1; wrap=1 ;;
     *ASKODD*) ask=1; odd=1 ;;
+    *ASK2*) ask=1; two=1 ;;
     *ASK*) ask=1 ;;
     *PRELOAD*) echo load >> @LOADS@ ;;
     *FIRST*) reply=FIRST ;;
@@ -1398,18 +1459,33 @@ while IFS= read -r line; do
         ask=0
         if [ "$odd" = 1 ]; then
           odd=0; printf 'Is xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n    an integer?\n\n'
-        elif [ "$wrap" = 1 ]; then
-          wrap=0; printf 'Is 2*a*x+b\n    positive, negative or zero?\n\n'
+        elif [ "$two" = 1 ]; then
+          two=0; printf 'Is a positive or negative?\n\n'
+          IFS= read -r answer
+          if [ "$answer" = "zero$" ]; then
+            printf 'Is a positive or negative?\n\n'
+            IFS= read -r answer
+          fi
+          if [ "$answer" != "pos$" ]; then
+            printf 'unexpected answer: %s\n' "$answer" >&2
+            exit 2
+          fi
         else
-          printf 'Is 2*a*x+b positive, negative or zero?\n\n'
-        fi
-        IFS= read -r answer
-        if [ "$answer" != "zero$" ]; then
-          printf 'unexpected answer: %s\n' "$answer" >&2
-          exit 2
+          if [ "$wrap" = 1 ]; then
+            wrap=0; printf 'Is 2*a*x+b\n    positive, negative or zero?\n\n'
+          else
+            printf 'Is 2*a*x+b positive, negative or zero?\n\n'
+          fi
+          IFS= read -r answer
+          if [ "$answer" != "zero$" ]; then
+            printf 'unexpected answer: %s\n' "$answer" >&2
+            exit 2
+          fi
         fi
       fi
     ;;
+  esac
+  case "$line" in
     *'print("MC_END_'*)
       if [ "$flood" = 1 ]; then big=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; while [ ${#big} -lt 4000 ]; do big=$big$big; done; while :; do printf '%s\\n' "$big"; done; fi
       id=$(printf '%s\n' "$line" | sed -n 's/.*MC_END_\([0-9][0-9]*\).*/\1/p')
@@ -1506,9 +1582,22 @@ mod tests {
         assert!(err.message().contains("Is 2*a*x+b positive, negative or zero?"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2), "refusing took {:?}", started.elapsed());
         assert!(!service.is_running(), "a refused question stops the waiting process");
-        assert_eq!(service.batch_with_questions(&[], &[], "ASK", SignQuestions::AssumeZero).expect("answered question"), "4");
+        assert_eq!(service.batch_with_questions(&[], &[], "ASK", SignQuestions::AnswerSigns).expect("answered question"), "4");
         assert_eq!(fake.starts(), 2);
         assert_eq!(service.batch(&[], &[], "2+2").expect("batch after answer"), "4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_way_sign_question_gets_a_positive_answer() {
+        let fake = FakeMaxima::new("ask-two");
+        let service = fake.service(Duration::from_secs(5));
+        let started = std::time::Instant::now();
+        let err = service.batch(&[], &[], "ASK2").unwrap_err();
+        assert!(err.message().contains("Is a positive or negative?"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "refusing took {:?}", started.elapsed());
+        let answered = service.batch_with_questions(&[], &[], "ASK2", SignQuestions::AnswerSigns).expect("answered two-way sign question");
+        assert_eq!(answered, "4");
     }
 
     #[cfg(unix)]

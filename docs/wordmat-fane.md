@@ -54,7 +54,10 @@ the formula as a new equation.
 
 Select e.g. `x^2, -5, 5` and press **Plot graph** (the Graph group). Several
 curves are separated with `;`: `x^2; 2*x+1, -5, 5`. Forms like `f(x)=x^2`
-or `y=x^2` work too; `e^x` and `ln(x)` are understood. Without a range
+or `y=x^2` work too; `e^x` and `ln(x)` are understood. The same
+constants work in calculations: a lone `e` is Euler's number and `ln` is the
+natural logarithm, so `ln(e)` gives 1, `ln(x)` differentiates to `1/x`, and
+`e^x = 2` solves to `x = log(2)` (or `0.693147` numerically). Without a range
 -10..10 is drawn. Poles (e.g. `1/x`) become gaps in the curve, not garbage.
 The graph replaces the selection as a picture (PNG).
 

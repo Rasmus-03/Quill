@@ -6,7 +6,7 @@
 
 use super::ast::{DefinitionAst, Expr};
 use super::error::MathError;
-use super::parse::{parse_expression, parse_notation};
+use super::parse::{parse_expression, parse_notation, parse_notation_keep_e};
 use super::validate::{MAX_DEF_ARGS, MAX_DEFINITION_BYTES, MAX_MAXIMA_EXPR_BYTES, valid_ident, validate_ast_located, validate_definition};
 
 /// Parse and validate input for a math command.
@@ -15,12 +15,23 @@ use super::validate::{MAX_DEF_ARGS, MAX_DEFINITION_BYTES, MAX_MAXIMA_EXPR_BYTES,
 /// and function-vs-multiplication (`sin(x)` stays a call, `x(x+1)` and
 /// `x2(y)` multiply) while keeping source spans in the original input. The
 /// resulting AST is validated, so only allowlisted or defined names can
-/// remain as calls.
+/// remain as calls. A lone `e` is Euler's number.
 pub(crate) fn parse_checked(source: &str, defined: &[String]) -> Result<Expr, MathError> {
     if source.len() > MAX_MAXIMA_EXPR_BYTES {
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
     }
     let expr = parse_notation(source, defined, false)?;
+    validate_ast_located(&expr, defined, source)?;
+    Ok(expr)
+}
+
+/// [`parse_checked`] with a lone `e` kept as a variable instead of Euler's
+/// number; used when a graph plots with `e` as the axis variable.
+pub(crate) fn parse_checked_keep_e(source: &str, defined: &[String]) -> Result<Expr, MathError> {
+    if source.len() > MAX_MAXIMA_EXPR_BYTES {
+        return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
+    }
+    let expr = parse_notation_keep_e(source, defined, false)?;
     validate_ast_located(&expr, defined, source)?;
     Ok(expr)
 }
@@ -224,6 +235,12 @@ mod tests {
         assert_eq!(maxima(parse_school_checked("3x + 2(x+1) + ac", &[]).expect("school notation")), "3*x + 2*(x + 1) + a*c");
         assert_eq!(maxima(parse_school_checked("sin(1,5)+2pi", &[]).expect("school decimal and pi")), "sin(1.5) + 2*%pi");
         assert_eq!(maxima(parse_school_checked("my_fn(2)+xy", &["my_fn".to_string()]).expect("protected function")), "my_fn(2) + x*y");
+        // School constants: a lone `e` is Euler's number and `ln` is the natural log.
+        assert_eq!(maxima(parse_checked("ln(e)", &[]).expect("ln(e)")), "log(%e)");
+        assert_eq!(maxima(parse_checked("e^x", &[]).expect("Euler e")), "%e^x");
+        assert_eq!(maxima(parse_school_checked("e^x + ae", &[]).expect("school Euler e")), "%e^x + a*%e");
+        assert_eq!(maxima(parse_checked("e + 1", &["e".to_string()]).expect("defined e")), "e + 1");
+        assert_eq!(maxima(parse_checked_keep_e("e^2", &[]).expect("kept e")), "e^2");
         assert!(parse_checked("foo(x)", &[]).is_err());
         assert!(parse_checked("system(\"id\")", &[]).is_err());
     }
