@@ -31,6 +31,11 @@ the build is trustworthy again, and the app carries its own name everywhere a us
 - **Files Quill writes say Quill**: the PDF, ODT, HTML, RTF and LaTeX exports, the .docx
   "Application" property and a new document's author carry the Quill name, and the MCP server
   introduces itself as Quill
+- **Isolate without the wait**: isolating a variable under a root (for example `c` in
+  `x = (-b ± √(b² − 4ac))/2a`) no longer freezes the app while Maxima asks which sign the
+  other side has; the solver's sign question is answered and the two `±` branches show the
+  same formula once. Any other command where Maxima asks a question stops at once with the
+  question as the error instead of waiting for the 30-second timeout
 
 ## 1.1.0 — Nextcloud, Obsidian depth and Focus mode
 

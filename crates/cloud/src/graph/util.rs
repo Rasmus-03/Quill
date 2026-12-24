@@ -57,6 +57,59 @@ pub(super) fn encode_component(value: &str, what: &str) -> Result<String, Error>
     Ok(utf8_percent_encode(value, COMPONENT).to_string())
 }
 
+/// Metadata fields requested by the normal Graph client and the Phase 0 probe.
+pub(super) const GRAPH_ITEM_SELECT: &str = "id,name,size,eTag,cTag,webUrl,lastModifiedDateTime,createdDateTime,file,folder,parentReference";
+/// Largest metadata answer either Graph client reads.
+pub(super) const GRAPH_METADATA_LIMIT: u64 = 1024 * 1024;
+
+/// Check and trim a Graph access token.
+pub(super) fn clean_access_token(raw: &str) -> Result<&str, Error> {
+    let token = raw.trim();
+    if token.is_empty() {
+        return Err(Error::Config("the Microsoft 365 access token is empty".into()));
+    }
+    if token.len() > 16 * 1024 || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Error::Config("the Microsoft 365 access token is not valid".into()));
+    }
+    Ok(token)
+}
+
+/// Path prefix for a drive id, or `/me/drive` for the signed-in user's OneDrive.
+pub(super) fn drive_prefix(drive_id: &str) -> Result<String, Error> {
+    let id = drive_id.trim();
+    if id.is_empty() {
+        return Err(Error::Config("the Microsoft drive id is empty".into()));
+    }
+    if id.eq_ignore_ascii_case("me") {
+        return Ok("/me/drive".to_string());
+    }
+    Ok(format!("/drives/{}", encode_component(id, "drive id")?))
+}
+
+/// Graph metadata URL for one item in a drive.
+pub(super) fn item_metadata_url(base: &str, drive_id: &str, item_id: &str) -> Result<String, Error> {
+    let drive = drive_prefix(drive_id)?;
+    let item = encode_component(item_id.trim(), "item id")?;
+    Ok(format!("{base}{drive}/items/{item}?$select={GRAPH_ITEM_SELECT}"))
+}
+
+/// Graph metadata URL for a file or folder by its path inside a drive.
+pub(super) fn path_metadata_url(base: &str, drive_id: &str, path: &str) -> Result<String, Error> {
+    let drive = drive_prefix(drive_id)?;
+    let path = clean_relative_path(path)?;
+    let suffix = if path.is_empty() { format!("{drive}/root") } else { format!("{drive}/root:/{path}") };
+    Ok(format!("{base}{suffix}?$select={GRAPH_ITEM_SELECT}"))
+}
+
+/// Compare ETags without caring about weak markers or surrounding quotes.
+pub(super) fn same_etag(a: &str, b: &str) -> bool {
+    fn normalise(value: &str) -> String {
+        value.trim().trim_start_matches("W/").trim_matches('"').to_string()
+    }
+    let a = normalise(a);
+    !a.is_empty() && a == normalise(b)
+}
+
 /// Encode one value for an `application/x-www-form-urlencoded` field.
 ///
 /// This has a much larger limit than [`encode_component`], because OAuth device codes and
@@ -125,28 +178,33 @@ pub(super) fn clean_base(input: &str, what: &str) -> Result<String, Error> {
     Ok(url.base().trim_end_matches('/').to_string())
 }
 
-/// Check a preauthenticated download address from a Graph `302` response.
+/// Check a preauthenticated Graph address: a download redirect or an upload session URL.
 ///
-/// The bearer token is never sent to this address. HTTPS is required in normal builds; plain
-/// HTTP loopback is accepted only for mock tests.
-pub(super) fn clean_download_url(raw: &str) -> Result<String, Error> {
+/// The bearer token is never sent to such an address. HTTPS is required in normal builds;
+/// plain HTTP loopback is accepted only for mock tests.
+pub(super) fn clean_preauthenticated_url(raw: &str, what: &str, max_chars: usize) -> Result<String, Error> {
     let url = raw.trim();
-    if url.is_empty() || url.len() > MAX_DOWNLOAD_URL_CHARS || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(Error::Protocol("the Microsoft Graph download redirect has an invalid address".into()));
+    if url.is_empty() || url.len() > max_chars || url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('#') {
+        return Err(Error::Protocol(format!("{what} has an invalid address")));
     }
     let Some((scheme, rest)) = url.split_once("://") else {
-        return Err(Error::Protocol("the Microsoft Graph download redirect has an invalid address".into()));
+        return Err(Error::Protocol(format!("{what} has an invalid address")));
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') {
-        return Err(Error::Protocol("the Microsoft Graph download redirect has an invalid address".into()));
+        return Err(Error::Protocol(format!("{what} has an invalid address")));
     }
     match scheme.to_ascii_lowercase().as_str() {
         "https" => {}
         "http" if cfg!(any(test, feature = "testkit")) && is_loopback_authority(authority) => {}
-        _ => return Err(Error::Protocol("the Microsoft Graph download redirect must use https".into())),
+        _ => return Err(Error::Protocol(format!("{what} must use https"))),
     }
     Ok(url.to_string())
+}
+
+/// Check a preauthenticated download address from a Graph `302` response.
+pub(super) fn clean_download_url(raw: &str) -> Result<String, Error> {
+    clean_preauthenticated_url(raw, "the Microsoft Graph download redirect", MAX_DOWNLOAD_URL_CHARS)
 }
 
 /// Is this plain HTTP base address a local mock server?

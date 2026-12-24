@@ -1027,14 +1027,16 @@ impl WordApp {
         };
         let mut choice: Option<String> = None;
         let mut cancel = false;
-        let title = match pick.command.as_str() {
-            "math.beregn" => "Calculate for variable",
-            "math.solve" => "Solve for variable",
-            "math.solvenum" => "Solve numeric for variable",
-            _ => "Isolate for variable",
+        let (title, prompt) = match pick.command.as_str() {
+            "math.beregn" => ("Calculate for variable", "The equation has several variables. Pick the one to calculate for:"),
+            "math.solve" => ("Solve for variable", "The equation has several variables. Pick the one to solve for:"),
+            "math.solvenum" => ("Solve numeric for variable", "The equation has several variables. Pick the one to solve for:"),
+            "math.trin" => ("Show steps for variable", "The equation has several variables. Pick the one to solve for:"),
+            "math.graf" => ("Graph for variable", "The expression has several variables. Pick the one to graph:"),
+            _ => ("Isolate for variable", "The equation has several variables. Pick the one to isolate:"),
         };
         egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label("The equation has several variables. Pick the one to isolate:");
+            ui.label(prompt);
             ui.horizontal_wrapped(|ui| {
                 for v in &pick.vars {
                     if ui.button(v).clicked() {

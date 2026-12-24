@@ -819,21 +819,15 @@ fn merge_core(
     merge_atomic("core.category", &base.category, &local.category, &remote.category, &mut merged.category, conflicts);
     // A normal save on both sides updates these volatile fields. They must not turn disjoint
     // paragraph edits into a metadata conflict.
-    merged.last_modified_by = if local.last_modified_by == remote.last_modified_by {
-        local.last_modified_by.clone()
-    } else if local.last_modified_by == base.last_modified_by {
+    merged.last_modified_by = if local.last_modified_by != remote.last_modified_by
+        && local.last_modified_by == base.last_modified_by
+    {
         remote.last_modified_by.clone()
-    } else if remote.last_modified_by == base.last_modified_by {
-        local.last_modified_by.clone()
     } else {
         local.last_modified_by.clone()
     };
-    merged.created = if local.created == remote.created {
-        local.created.clone()
-    } else if local.created == base.created {
+    merged.created = if local.created != remote.created && local.created == base.created {
         remote.created.clone()
-    } else if remote.created == base.created {
-        local.created.clone()
     } else {
         local.created.clone()
     };

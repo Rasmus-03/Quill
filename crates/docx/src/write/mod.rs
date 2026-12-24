@@ -210,7 +210,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
                 .map(str::trim)
                 .filter(|id| valid_para_id(id))
                 .map(str::to_ascii_uppercase)
-                .unwrap_or_else(|| fresh_pid());
+                .unwrap_or_else(&mut fresh_pid);
             if last.sync_id.is_none() {
                 wr.para_ids.insert(last as *const _ as usize, pid.clone());
             }

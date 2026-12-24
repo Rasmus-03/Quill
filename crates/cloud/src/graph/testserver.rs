@@ -244,7 +244,13 @@ fn metadata(item_id: &str, name: &str, etag: &str) -> Reply {
             "webUrl": "https://contoso.sharepoint.com/sites/Docs/Shared%20Documents/Thesis.docx",
             "lastModifiedDateTime": "2026-12-23T10:00:00Z",
             "createdDateTime": "2026-12-20T09:00:00Z",
-            "file": {"mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+            "file": {"mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+            "parentReference": {
+                "driveId": "drive-1",
+                "id": "parent-1",
+                "name": "Docs",
+                "path": "/drive/root:/Docs"
+            }
         }),
     )
 }

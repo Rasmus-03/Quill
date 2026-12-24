@@ -6152,6 +6152,8 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ureq",
+ "wordcraft-doc",
+ "wordcraft-docx",
  "zeroize",
 ]
 

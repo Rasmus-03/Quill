@@ -14,6 +14,10 @@ workspace = true
 testkit = []
 # Type-checks the browser build on a machine without the wasm target.
 wasm-check = []
+# The isolated Phase 0 upload probe. Off by default: the normal app and tests have no
+# Graph upload capability, and automatic upload stays locked in wordcraft-engine. The run flow
+# uses the document model only to make and check the disposable test DOCX.
+phase0-probe = ["dep:wordcraft-doc", "dep:wordcraft-docx"]
 
 [dependencies]
 serde = { workspace = true }
@@ -24,8 +28,15 @@ percent-encoding = { workspace = true }
 zeroize = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+# Optional dependency of the phase0-probe run flow only.
+wordcraft-doc = { workspace = true, optional = true }
+wordcraft-docx = { workspace = true, optional = true }
 
 # The HTTP client is desktop-only: the browser build has no sockets of its own, so the cloud
 # commands answer with a plain "not available here" there.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[[example]]
+name = "m365_upload_probe"
+required-features = ["phase0-probe"]

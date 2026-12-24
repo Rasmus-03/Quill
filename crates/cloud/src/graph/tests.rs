@@ -230,6 +230,11 @@ fn metadata_and_download_send_the_bearer_token_to_graph() {
     assert!(!item.is_folder());
     assert_eq!(item.web_url.as_deref(), Some("https://contoso.sharepoint.com/sites/Docs/Shared%20Documents/Thesis.docx"));
     assert_eq!(item.last_modified_date_time.as_deref(), Some("2026-12-23T10:00:00Z"));
+    let parent = item.parent_reference.as_ref().expect("parent reference");
+    assert_eq!(parent.drive_id.as_deref(), Some("drive-1"));
+    assert_eq!(parent.id.as_deref(), Some("parent-1"));
+    assert_eq!(parent.path.as_deref(), Some("/drive/root:/Docs"));
+    assert_eq!(parent.name.as_deref(), Some("Docs"));
 
     let downloaded = client.download_item("drive-1", "item-1").expect("download");
     assert_eq!(downloaded.bytes, GRAPH_FILE_BYTES);

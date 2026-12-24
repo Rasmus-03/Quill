@@ -1,20 +1,40 @@
 //! A read-only Microsoft Graph client for OneDrive and SharePoint files.
 //!
 //! The client reads item metadata, looks up an item by path, and downloads bytes. It has no
-//! upload or delete method: automatic upload stays locked behind the Phase 0 gate.
+//! upload or delete method: automatic upload stays locked behind the Phase 0 gate. Upload
+//! experiments live separately in the feature-gated `probe` module.
 //! Redirects are not followed, so a bearer token is only ever sent to the configured Graph base.
 
 use serde::{Deserialize, Serialize};
 
-use super::util::{clean_base, clean_download_url, clean_relative_path, clean_text, encode_component, is_ok};
+use super::util::{
+    GRAPH_METADATA_LIMIT, clean_access_token, clean_base, clean_download_url, clean_text, drive_prefix, encode_component, is_ok, item_metadata_url,
+    path_metadata_url, same_etag,
+};
 use crate::Error;
 use crate::MAX_DOWNLOAD_BYTES;
 use crate::http::{Http, Reply};
 
 /// Microsoft Graph's public base address.
 pub const GRAPH_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
-const MAX_METADATA_BYTES: u64 = 1024 * 1024;
-const SELECT_FIELDS: &str = "id,name,size,eTag,cTag,webUrl,lastModifiedDateTime,createdDateTime,file,folder,parentReference";
+/// The folder that holds an item. Graph returns this when `parentReference` is selected.
+/// The upload probe uses `path` and `id` to address the parent folder for an explicit commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParentReference {
+    /// The drive that holds the parent.
+    #[serde(default, rename = "driveId")]
+    pub drive_id: Option<String>,
+    /// The parent folder's item id.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Graph's path to the parent, e.g. `/drive/root:/Documents`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The parent folder's name.
+    #[serde(default)]
+    pub name: Option<String>,
+}
 
 /// A file or folder as Microsoft Graph describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +70,9 @@ pub struct DriveItem {
     /// Present on folders.
     #[serde(default)]
     pub folder: Option<FolderFacet>,
+    /// The folder that holds this item, when Graph returned it.
+    #[serde(default, rename = "parentReference")]
+    pub parent_reference: Option<ParentReference>,
 }
 
 impl DriveItem {
@@ -119,13 +142,7 @@ impl GraphClient {
     /// builds; plain HTTP loopback is allowed for mock tests.
     pub fn with_base(base_url: &str, access_token: &str) -> Result<Self, Error> {
         let base = clean_base(base_url, "the Microsoft Graph address")?;
-        let token = access_token.trim();
-        if token.is_empty() {
-            return Err(Error::Config("the Microsoft 365 access token is empty".into()));
-        }
-        if token.len() > 16 * 1024 || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(Error::Config("the Microsoft 365 access token is not valid".into()));
-        }
+        let token = clean_access_token(access_token)?;
         let http = Http::no_redirects(format!("Bearer {token}"), false, None)?;
         let downloads = Http::no_redirects(String::new(), false, None)?;
         Ok(Self { base, http, downloads })
@@ -134,22 +151,14 @@ impl GraphClient {
     /// Read metadata for one item in a drive. Use `me` as the drive id for the signed-in user's
     /// OneDrive, or a SharePoint drive id.
     pub fn get_item(&self, drive_id: &str, item_id: &str) -> Result<DriveItem, Error> {
-        let drive = drive_prefix(drive_id)?;
-        let item = encode_component(item_id.trim(), "item id")?;
-        let url = format!("{}{drive}/items/{item}?$select={SELECT_FIELDS}", self.base);
+        let url = item_metadata_url(&self.base, drive_id, item_id)?;
         self.get_item_url(&url)
     }
 
     /// Read metadata for a file or folder by its path inside a drive, e.g.
     /// `Docs/Thesis.docx`.
     pub fn get_item_by_path(&self, drive_id: &str, path: &str) -> Result<DriveItem, Error> {
-        let drive = drive_prefix(drive_id)?;
-        let path = clean_relative_path(path)?;
-        let url = if path.is_empty() {
-            format!("{}{drive}/root?$select={SELECT_FIELDS}", self.base)
-        } else {
-            format!("{}{drive}/root:/{path}?$select={SELECT_FIELDS}", self.base)
-        };
+        let url = path_metadata_url(&self.base, drive_id, path)?;
         self.get_item_url(&url)
     }
 
@@ -181,7 +190,7 @@ impl GraphClient {
     }
 
     fn get_item_url(&self, url: &str) -> Result<DriveItem, Error> {
-        let reply = self.http.request("GET", url, &[("Accept", "application/json")], None, MAX_METADATA_BYTES)?;
+        let reply = self.http.request("GET", url, &[("Accept", "application/json")], None, GRAPH_METADATA_LIMIT)?;
         if !is_ok(reply.status) {
             return Err(graph_error(&reply));
         }
@@ -201,9 +210,8 @@ impl GraphClient {
         // Microsoft Graph answers a content request with a short-lived preauthenticated URL.
         // Follow it once with the unauthenticated client, so the bearer token is never sent there.
         if reply.status == 302 {
-            let location = reply
-                .header("Location")
-                .ok_or_else(|| Error::Protocol("Microsoft Graph sent a download redirect without an address".into()))?;
+            let location =
+                reply.header("Location").ok_or_else(|| Error::Protocol("Microsoft Graph sent a download redirect without an address".into()))?;
             let target = clean_download_url(location)?;
             let answer = self.downloads.request("GET", &target, &[], None, MAX_DOWNLOAD_BYTES)?;
             if !is_ok(answer.status) {
@@ -235,17 +243,6 @@ struct GraphErrorBody {
     message: Option<String>,
 }
 
-fn drive_prefix(drive_id: &str) -> Result<String, Error> {
-    let id = drive_id.trim();
-    if id.is_empty() {
-        return Err(Error::Config("the Microsoft drive id is empty".into()));
-    }
-    if id.eq_ignore_ascii_case("me") {
-        return Ok("/me/drive".to_string());
-    }
-    Ok(format!("/drives/{}", encode_component(id, "drive id")?))
-}
-
 fn graph_error(reply: &Reply) -> Error {
     let status = reply.status;
     let parsed: Option<GraphErrorEnvelope> = serde_json::from_slice(&reply.body).ok();
@@ -274,13 +271,4 @@ fn same_version(a: &DriveItem, b: &DriveItem) -> bool {
         (None, None) => a.size == b.size && a.c_tag == b.c_tag && a.last_modified_date_time == b.last_modified_date_time,
         _ => false,
     }
-}
-
-/// Compare ETags without caring about weak markers or surrounding quotes.
-fn same_etag(a: &str, b: &str) -> bool {
-    fn normalise(value: &str) -> String {
-        value.trim().trim_start_matches("W/").trim_matches('"').to_string()
-    }
-    let a = normalise(a);
-    !a.is_empty() && a == normalise(b)
 }

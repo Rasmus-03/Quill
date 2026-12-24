@@ -329,6 +329,7 @@ impl Session {
         } else {
             base_bytes.clone()
         };
+        let remote_is_base = remote_bytes == base_bytes;
         let local_snap = self.microsoft.snapshots.push(local_bytes.clone(), None, None, "local");
         let remote_snap = self.microsoft.snapshots.push(remote_bytes.clone(), etag.clone(), version.clone(), "remote");
         let report = match merge_docx(&base_bytes, &local_bytes, &remote_bytes) {
@@ -341,10 +342,13 @@ impl Session {
         };
 
         if let Some(location) = &mut self.microsoft.location {
-            if etag.is_some() {
+            // A newer remote version without metadata must not keep the old baseline ETag or
+            // version around as if it described the new content. When the remote bytes still
+            // equal the baseline, the old metadata is still the right description.
+            if etag.is_some() || !remote_is_base {
                 location.etag = etag.clone();
             }
-            if version.is_some() {
+            if version.is_some() || !remote_is_base {
                 location.version = version.clone();
             }
         }
@@ -369,6 +373,8 @@ impl Session {
                 self.microsoft.baseline_id = report.merged_id.clone();
                 self.microsoft.status = SyncStatus::Synced;
                 self.microsoft.detail = "Document is in sync.".into();
+                // Local and remote now hold the same bytes, so there is no pending local change.
+                self.dirty = false;
                 self.microsoft.add_history(
                     "synced",
                     SyncStatus::Synced,
@@ -537,6 +543,9 @@ impl Session {
         if self.microsoft.status != SyncStatus::RemoteNewer {
             return Err("there is no newer Word version waiting to be loaded".into());
         }
+        if self.dirty {
+            return Err("Quill has unsaved local changes; compare with Word before loading the Word version".into());
+        }
         let old_base = self.microsoft.baseline_id.clone();
         let Some(snapshot) = self
             .microsoft
@@ -577,7 +586,7 @@ impl Session {
             SyncStatus::Synced,
             Some("remoteAhead"),
             old_base.as_deref(),
-            Some(&snapshot.id),
+            old_base.as_deref(),
             Some(&snapshot.id),
             Some(&snapshot.id),
             "Loaded the newer Word version",
@@ -682,7 +691,9 @@ mod tests {
         assert_eq!(SyncStatus::RemoteNewer.label_da(), "Word har gemt en nyere version");
         assert_eq!(SyncStatus::Conflict.label_da(), "Konflikt kræver handling");
         assert_eq!(SyncStatus::Failed.label_da(), "Synkronisering mislykkedes");
-        assert!(!AUTO_UPLOAD_ALLOWED);
+        const {
+            assert!(!AUTO_UPLOAD_ALLOWED);
+        }
     }
 
     #[test]
@@ -735,6 +746,78 @@ mod tests {
         assert_eq!(session.microsoft.status, SyncStatus::Synced);
         assert_eq!(session.doc.body[1].as_para().expect("para").text, "Two Word");
         assert!(!session.dirty);
+        let base_id = wordcraft_docx::sync::sha256_hex(&base_bytes);
+        let last = session.microsoft.history.last().expect("history");
+        assert_eq!(last.event, "remoteApplied");
+        assert_eq!(last.local_id.as_deref(), Some(base_id.as_str()), "the local history id must name the local snapshot, not the Word snapshot");
+        assert_eq!(last.remote_id.as_deref(), Some(session.microsoft.baseline_id.as_deref().unwrap_or("")));
+    }
+
+    #[test]
+    fn applying_a_newer_word_version_does_not_discard_unsaved_quill_edits() {
+        let base = base_doc();
+        let base_bytes = wordcraft_docx::write(&base).expect("write base");
+        let mut session = Session::new(base.clone());
+        session.microsoft_connect(location(), &base_bytes).expect("connect");
+
+        let remote_bytes = wordcraft_docx::write(&with_text(base.clone(), 1, "Two Word")).expect("write remote");
+        session.microsoft_sync_remote(remote_bytes, Some("etag-2".into()), Some("2".into())).expect("sync");
+        assert_eq!(session.microsoft.status, SyncStatus::RemoteNewer);
+
+        session.doc = with_text(base.clone(), 0, "One local after Word saved");
+        session.dirty = true;
+        let error = session.microsoft_apply_remote().expect_err("local edits must block loading the Word version");
+        assert!(error.contains("unsaved local changes"), "{error}");
+        assert_eq!(session.microsoft.status, SyncStatus::RemoteNewer);
+        assert_eq!(session.doc.body[0].as_para().expect("para").text, "One local after Word saved");
+        assert!(session.dirty);
+    }
+
+    #[test]
+    fn equal_local_and_remote_bytes_clear_dirty_and_show_synced() {
+        let base = base_doc();
+        let base_bytes = wordcraft_docx::write(&base).expect("write base");
+        let mut session = Session::new(base.clone());
+        session.microsoft_connect(location(), &base_bytes).expect("connect");
+
+        let changed = with_text(base.clone(), 0, "One same on both sides");
+        let changed_bytes = wordcraft_docx::write(&changed).expect("write changed");
+        session.doc = changed;
+        session.dirty = true;
+        let report = session.microsoft_sync_remote(changed_bytes, Some("etag-2".into()), Some("2".into())).expect("sync");
+        assert_eq!(report.comparison, VersionComparison::Equal);
+        assert_eq!(session.microsoft.status, SyncStatus::Synced);
+        assert_eq!(session.microsoft.effective_status(session.dirty), SyncStatus::Synced);
+        assert!(!session.dirty, "equal bytes mean there is no pending local change");
+    }
+
+    #[test]
+    fn a_newer_word_version_without_etag_clears_stale_metadata_but_an_unchanged_remote_keeps_it() {
+        let base = base_doc();
+        let base_bytes = wordcraft_docx::write(&base).expect("write base");
+        let mut loc = location();
+        loc.etag = Some("\"etag-1\"".into());
+        loc.version = Some("1".into());
+        let mut session = Session::new(base.clone());
+        session.microsoft_connect(loc, &base_bytes).expect("connect");
+
+        // Local-only changes leave the remote version untouched; the known ETag is still valid.
+        session.doc = with_text(base.clone(), 0, "One local");
+        session.dirty = true;
+        let report = session.microsoft_sync_remote(base_bytes.clone(), None, None).expect("sync local ahead");
+        assert_eq!(report.comparison, VersionComparison::LocalAhead);
+        let location = session.microsoft.location.as_ref().expect("location");
+        assert_eq!(location.etag.as_deref(), Some("\"etag-1\""));
+        assert_eq!(location.version.as_deref(), Some("1"));
+
+        // A new Word version without metadata must not keep the old baseline metadata.
+        session.dirty = false;
+        let remote_bytes = wordcraft_docx::write(&with_text(base.clone(), 1, "Two Word")).expect("write remote");
+        let report = session.microsoft_sync_remote(remote_bytes, None, None).expect("sync remote ahead");
+        assert_eq!(report.comparison, VersionComparison::RemoteAhead);
+        let location = session.microsoft.location.as_ref().expect("location");
+        assert_eq!(location.etag, None);
+        assert_eq!(location.version, None);
     }
 
     #[test]

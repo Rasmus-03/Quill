@@ -25,7 +25,7 @@ use crate::math::validate::validate_ast;
 #[cfg(test)]
 pub(crate) use crate::math::validate::{check_definition, check_maxima_safe};
 pub(crate) use crate::math::validate::{check_var_name, definition_name};
-use crate::maxima::MaximaError;
+use crate::maxima::{MaximaError, SignQuestions};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaximaInstallation {
@@ -989,7 +989,7 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
     let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
         match run_prepared(s, &pre, &d, c) {
-            Ok(r) => out.push(r),
+            Ok(r) => push_unique(&mut out, r),
             Err(e) => last_err = Some(e),
         }
     }
@@ -1119,7 +1119,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
     let (a, p, q, d2) = (parts[0].trim(), parts[1].trim(), parts[2].trim(), parts[3].trim());
     // The verified answer — steps must agree with it or not show.
     let ans_cmd = MaximaCommand::real_solve(expr_ast.clone(), var.clone(), solvereal_path().is_some(), false);
-    let ans_raw = batch(s, &base_prelude(), &d, &ans_cmd.to_maxima()).map_err(|e| MathError::Maxima(e.with_context("Could not solve")))?;
+    let ans_raw = run_prepared(s, &base_prelude(), &d, &ans_cmd).map_err(|e| MathError::Maxima(e.with_context("Could not solve")))?;
     if a == "0" {
         let m = p;
         let k = neg_coeff(q);
@@ -1395,7 +1395,7 @@ fn isoler(s: &mut Session, v: &Value) -> CmdResult {
     let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
         match run_prepared(s, &pre, &d, c) {
-            Ok(r) => out.push(r),
+            Ok(r) => push_unique(&mut out, r),
             Err(e) => last_err = Some(e),
         }
     }
@@ -1412,15 +1412,31 @@ fn isoler(s: &mut Session, v: &Value) -> CmdResult {
     }
 }
 
+/// Add a result unless the ± branches already gave the same answer.
+fn push_unique(out: &mut Vec<String>, result: String) {
+    if !out.contains(&result) {
+        out.push(result);
+    }
+}
+
 /// Run one typed command. Inequalities need the `to_poly_solve` package;
 /// all other commands use the caller's prelude unchanged.
 fn run_prepared(s: &Session, pre: &[String], defs: &[String], cmd: &MaximaCommand) -> Result<String, MaximaError> {
+    // A solver asks Maxima's sign question when the variable sits under a
+    // root (e.g. isolating c in the quadratic formula); answer it so the
+    // call does not wait for the timeout. Everything else refuses and stops
+    // at once if Maxima wants an answer it cannot know.
+    let questions = if matches!(cmd, MaximaCommand::Solve { .. } | MaximaCommand::SolveNumeric { .. } | MaximaCommand::RealSolve { .. }) {
+        SignQuestions::AssumeZero
+    } else {
+        SignQuestions::Refuse
+    };
     if matches!(cmd, MaximaCommand::PolySolve { .. }) {
         let mut p = pre.to_vec();
         p.push("load(to_poly_solve)".to_string());
         batch(s, &p, defs, &cmd.to_maxima())
     } else {
-        batch(s, pre, defs, &cmd.to_maxima())
+        s.maxima.batch_with_questions(pre, defs, &cmd.to_maxima(), questions)
     }
 }
 
@@ -1443,7 +1459,7 @@ fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
     let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
         match run_prepared(s, &pre, &d, c) {
-            Ok(r) => out.push(r),
+            Ok(r) => push_unique(&mut out, r),
             Err(e) => last_err = Some(e),
         }
     }
@@ -1473,7 +1489,7 @@ fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
     let mut last_err: Option<MaximaError> = None;
     for c in &cmds {
         match run_prepared(s, &pre, &d, c) {
-            Ok(r) => out.push(r),
+            Ok(r) => push_unique(&mut out, r),
             Err(e) => last_err = Some(e),
         }
     }
@@ -2684,6 +2700,49 @@ mod tests {
         // simulate dialog choice y... here x
         run(&mut s, "math.isoler", json!({"var": "x"}));
         assert!(text(&s).contains("[x ="));
+    }
+
+    #[test]
+    #[ignore]
+    fn isolate_quadratic_formula_for_c_answers_sign_question() {
+        // c sits under the root, so Maxima asks whether 2*a*x+b is positive,
+        // negative or zero; without an answer the app waited for the timeout.
+        let mut session = s();
+        select_all(&mut session, "x = (-b ± sqrt(b^2-4ac))/(2a)");
+        let started = std::time::Instant::now();
+        run(&mut session, "math.isoler", json!({"var": "c"}));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "isolate took {:?}", started.elapsed());
+        let out = text(&session);
+        assert!(out.contains("c = -") && out.contains("x^2"), "got {out}");
+        assert!(!out.contains(" or "), "the two ± branches give the same answer once: {out}");
+        // Solve asks the same sign question and also shows the shared answer once.
+        let mut solve = s();
+        select_all(&mut solve, "x = (-b ± sqrt(b^2-4ac))/(2a)");
+        let started = std::time::Instant::now();
+        run(&mut solve, "math.solve", json!({"var": "c"}));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "solve took {:?}", started.elapsed());
+        let out = text(&solve);
+        assert_eq!(out.matches("c =").count(), 1, "got {out}");
+    }
+
+    #[test]
+    #[ignore]
+    fn non_solver_question_stops_at_once() {
+        // Outside solve, a question from Maxima used to wait for the timeout.
+        let mut limit = s();
+        let long = "a".repeat(80);
+        select_all(&mut limit, &format!("x^{long}, x, 0"));
+        let started = std::time::Instant::now();
+        let err = limit.run("math.graense", &json!({})).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "limit took {:?}", started.elapsed());
+        let msg = err.to_string();
+        assert!(msg.contains("Maxima asked a question: Is ") && msg.contains("positive, negative or zero?"), "{msg}");
+        let mut integrate = s();
+        select_all(&mut integrate, "x^n");
+        let started = std::time::Instant::now();
+        let err = integrate.run("math.integrate", &json!({"var": "x"})).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "integrate took {:?}", started.elapsed());
+        assert!(err.to_string().contains("Is n equal to -1?"), "{err}");
     }
 
     #[test]
