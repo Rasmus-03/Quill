@@ -161,7 +161,14 @@ mod tests {
         for t in WORD_MIME_TYPES {
             assert!(declared.contains(t), "{t} missing from MimeType=");
         }
+        // PDF is an import format, so the entry opens .pdf files too.
+        assert!(declared.contains(&"application/pdf"), "PDF import missing from MimeType=");
         assert!(entry.lines().any(|l| l == "Exec=quill %F"), "files are passed on the command line");
+        assert!(entry.lines().any(|l| l == "TryExec=quill"), "TryExec must not use an absolute home path");
+        assert!(entry.lines().any(|l| l == "GenericName[da]=Ordbehandler"), "Danish generic name missing");
+        assert!(entry.lines().any(|l| l.starts_with("Comment[da]=")), "Danish comment missing");
+        let keywords = entry.lines().find_map(|l| l.strip_prefix("Keywords=")).unwrap_or("");
+        assert!(keywords.split(';').any(|k| k == "WordMat") && keywords.split(';').any(|k| k == "matematik"), "WordMat/matematik keywords missing");
     }
 
     #[cfg(unix)]

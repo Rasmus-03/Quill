@@ -563,7 +563,7 @@ mod imp {
             self.ensure_started(state).map_err(AttemptError::Fatal)?;
             let needs_reset = match state.process.as_ref() {
                 Some(running) => running.initialized && (running.loaded.prelude != prelude || !defs.starts_with(&running.loaded.defs)),
-                None => return Err(AttemptError::Died(MaximaError::process("Maxima fejlede"))),
+                None => return Err(AttemptError::Died(MaximaError::process("Maxima failed"))),
             };
             if needs_reset {
                 state.process = None;
@@ -574,18 +574,18 @@ mod imp {
             let sentinel = format!("MC_UNSET_{id}");
             let (initialized, loaded_defs) = match state.process.as_ref() {
                 Some(running) => (running.initialized, running.loaded.defs.clone()),
-                None => return Err(AttemptError::Died(MaximaError::process("Maxima fejlede"))),
+                None => return Err(AttemptError::Died(MaximaError::process("Maxima failed"))),
             };
             let script = build_script(prelude, defs, kind, id, initialized, &loaded_defs, &sentinel, questions);
             let Some(running) = state.process.as_mut() else {
-                return Err(AttemptError::Died(MaximaError::process("Maxima fejlede")));
+                return Err(AttemptError::Died(MaximaError::process("Maxima failed")));
             };
             // Load the epoch before sending so a cancel after this point is seen.
             let cancel_epoch = self.cancel_epoch.load(Ordering::SeqCst);
             let sent = running.input.as_ref().is_some_and(|input| input.send(script.into_bytes()).is_ok());
             if !sent {
                 state.process = None;
-                return Err(AttemptError::Died(MaximaError::process("Maxima fejlede")));
+                return Err(AttemptError::Died(MaximaError::process("Maxima failed")));
             }
             let deadline = Instant::now() + self.timeout;
             let response = wait_response(running, id, kind, &sentinel, deadline, self.timeout, &self.cancel_epoch, cancel_epoch, questions);
@@ -643,12 +643,12 @@ mod imp {
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(MaximaError::process("Maxima fejlede"));
+            return Err(MaximaError::process("Maxima failed"));
         };
         let Some(stderr) = child.stderr.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(MaximaError::process("Maxima fejlede"));
+            return Err(MaximaError::process("Maxima failed"));
         };
         let (tx, rx) = channel::<(bool, Vec<u8>)>();
         let out_tx = tx.clone();
@@ -754,17 +754,17 @@ mod imp {
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(MaximaError::process("Maxima fejlede"));
+            return Err(MaximaError::process("Maxima failed"));
         };
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(MaximaError::process("Maxima fejlede"));
+            return Err(MaximaError::process("Maxima failed"));
         };
         let Some(stderr) = child.stderr.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(MaximaError::process("Maxima fejlede"));
+            return Err(MaximaError::process("Maxima failed"));
         };
         let (input_tx, input_rx) = channel::<Vec<u8>>();
         let (event_tx, event_rx) = sync_channel::<StreamEvent>(EVENT_QUEUE);
@@ -933,7 +933,7 @@ mod imp {
 
     fn process_error(stderr: &[u8]) -> MaximaError {
         if stderr.is_empty() {
-            MaximaError::process("Maxima fejlede")
+            MaximaError::process("Maxima failed")
         } else {
             MaximaError::process(maxima_error_message(&String::from_utf8_lossy(stderr)))
         }
@@ -1117,7 +1117,7 @@ mod imp {
                 wait = wait.min(limit.saturating_duration_since(now));
             }
             let Some(events) = running.events.as_ref() else {
-                return Response::Dead(MaximaError::process("Maxima fejlede"));
+                return Response::Dead(MaximaError::process("Maxima failed"));
             };
             match events.recv_timeout(wait) {
                 Ok(StreamEvent::Out(chunk)) => {

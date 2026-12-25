@@ -2,7 +2,9 @@
 Type=Application
 Name=Quill
 GenericName=Word Processor
+GenericName[da]=Ordbehandler
 Comment=Write and design documents; open and save Word files
+Comment[da]=Skriv og design dokumenter; åbn og gem Word-filer
 Exec=quill %F
 TryExec=quill
 Icon=io.github.rasmus03.quill
@@ -10,5 +12,5 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.rasmus03.quill
 Categories=Office;WordProcessor;
-Keywords=word;processor;document;docx;writer;text;letter;report;
+Keywords=word;processor;document;docx;writer;text;letter;report;WordMat;matematik;mathematics;math;equation;ligning;løsning;formel;
 MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.ms-word.document.macroEnabled.12;application/vnd.openxmlformats-officedocument.wordprocessingml.template;application/vnd.ms-word.template.macroEnabled.12;application/msword;application/msword-template;application/vnd.oasis.opendocument.text;application/pdf;application/rtf;text/rtf;text/markdown;text/x-tex;text/html;text/plain;

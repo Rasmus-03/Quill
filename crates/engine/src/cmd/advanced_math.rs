@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::mathcraft::{ValidatedDefinitions, base_prelude, batch, math_input, validated_defs};
+use super::mathcraft::{ValidatedDefinitions, base_prelude, batch, math_input, split_top_decimal, validated_defs};
 use crate::math::ast::Expr;
 use crate::math::codegen::{MaximaCommand, RotationAxis};
 use crate::math::error::MathError;
@@ -10,7 +10,20 @@ use crate::{CmdError, CmdResult, CommandSpec, Session};
 fn linear_algebra_prelude() -> Vec<String> {
     let mut prelude = base_prelude();
     prelude.push("load(linearalgebra)".to_string());
+    // `express(u ~ v)` from vect is the cross product of two 3D vectors.
+    prelude.push("load(vect)".to_string());
     prelude
+}
+
+/// Split two vectors like `[1,2], [3,4]` into their parsed expressions.
+fn two_vectors(input: &str, allowed: &[String], what: &str) -> Result<(Expr, Expr), CmdError> {
+    let parts = split_top_decimal(input.trim());
+    if parts.len() != 2 {
+        return Err(MathError::input(format!("Select two vectors like \"[1,2], [3,4]\" for {what}")).into());
+    }
+    let u = parse_checked(parts[0].trim(), allowed)?;
+    let v = parse_checked(parts[1].trim(), allowed)?;
+    Ok((u, v))
 }
 
 fn calculate(s: &mut Session, build: impl FnOnce(Expr) -> MaximaCommand, what: &str) -> CmdResult {
@@ -26,8 +39,8 @@ fn calculate(s: &mut Session, build: impl FnOnce(Expr) -> MaximaCommand, what: &
 fn vector_dot(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
-    let expr = parse_checked(input.trim(), &allowed)?;
-    let command = MaximaCommand::vector_dot(expr);
+    let (u, v) = two_vectors(input.trim(), &allowed, "the vector dot product")?;
+    let command = MaximaCommand::vector_dot(u, v);
     let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
         .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the vector dot product")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)
@@ -36,8 +49,8 @@ fn vector_dot(s: &mut Session, _: &Value) -> CmdResult {
 fn vector_cross(s: &mut Session, _: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
-    let expr = parse_checked(input.trim(), &allowed)?;
-    let command = MaximaCommand::vector_cross(expr);
+    let (u, v) = two_vectors(input.trim(), &allowed, "the vector cross product")?;
+    let command = MaximaCommand::vector_cross(u, v);
     let result = batch(s, &linear_algebra_prelude(), &d, &command.to_maxima())
         .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the vector cross product")))?;
     super::mathcraft::apply_result(s, target, input.trim(), &result)

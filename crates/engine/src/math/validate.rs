@@ -521,9 +521,10 @@ pub(crate) fn check_maxima_safe_with(part: &str, defined: &[String]) -> Result<(
 }
 
 /// Gate text inserted from the math history. Saved answers can contain
-/// disjunctions (`"x = 2 or x = 3"`, Danish `"2 eller 3"`) and words such as
-/// `"no real solution"`, so each branch is checked with the strict expression
-/// parser instead of treating the whole display string as one expression.
+/// disjunctions (`"x = 2 eller x = 3"`, older `"x = 2 or x = 3"`) and words
+/// such as `"ingen reel løsning"`, so each branch is checked with the strict
+/// expression parser instead of treating the whole display string as one
+/// expression.
 pub(crate) fn check_history_text(text: &str, defined: &[String]) -> Result<(), MathError> {
     if text.len() > MAX_MAXIMA_EXPR_BYTES {
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
@@ -585,7 +586,7 @@ mod tests {
         assert!(super::check_history_text("2 or 3", &[]).is_ok());
         assert!(super::check_history_text("x = 2 eller x = 3", &[]).is_ok());
         assert!(super::check_history_text("2 < x or x < -2", &[]).is_ok());
-        assert!(super::check_history_text("no real solution", &[]).is_ok());
+        assert!(super::check_history_text("ingen reel løsning", &[]).is_ok());
         assert!(super::check_history_text("2 or system(\"id\")", &[]).is_err());
         assert!(super::check_history_text("x; system(\"id\")", &[]).is_err());
     }

@@ -237,6 +237,10 @@ mod tests {
         assert_eq!(maxima(parse_school_checked("my_fn(2)+xy", &["my_fn".to_string()]).expect("protected function")), "my_fn(2) + x*y");
         // School constants: a lone `e` is Euler's number and `ln` is the natural log.
         assert_eq!(maxima(parse_checked("ln(e)", &[]).expect("ln(e)")), "log(%e)");
+        assert_eq!(maxima(parse_checked("log(8,2)", &[]).expect("log base")), "(log(8)/log(2))");
+        assert_eq!(maxima(parse_checked("log(1.5)", &[]).expect("log decimal")), "(log(1.5)/log(10))");
+        assert_eq!(maxima(parse_checked("log(10)", &[]).expect("log base 10")), "(log(10)/log(10))");
+        assert_eq!(maxima(parse_checked("e^x = 2", &[]).expect("Euler equation")), "%e^x = 2");
         assert_eq!(maxima(parse_checked("e^x", &[]).expect("Euler e")), "%e^x");
         assert_eq!(maxima(parse_school_checked("e^x + ae", &[]).expect("school Euler e")), "%e^x + a*%e");
         assert_eq!(maxima(parse_checked("e + 1", &["e".to_string()]).expect("defined e")), "e + 1");

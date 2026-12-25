@@ -175,7 +175,6 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
     // second variable; an explicit prefix hint `f(e)=...` keeps `e` as the
     // variable.
     let protected = def_names(s);
-    let _ = parse_checked(&probe, &protected)?;
     let hint_var = hint.clone().unwrap_or_default();
     let normalized_probe = school_consts(&probe, &hint_var);
     let probe_expr =
@@ -202,9 +201,7 @@ fn build_spec(s: &mut Session, v: &Value, raw: &str, from_param: bool) -> Result
     for d in &displays {
         let mut prot = protected.clone();
         prot.push(var.clone());
-        // Gate the raw curve too, before school rewrites can change it.
-        let _ = parse_checked(d, &prot)?;
-        // School spellings: lone `e` is Euler, `ln(` is the natural log.
+        // School spellings: lone `e` is Euler, `ln` is the natural log.
         // Decimal commas, implicit multiplication and spans are handled
         // directly by the parser on the original text.
         let normalized = school_consts(d, &var);

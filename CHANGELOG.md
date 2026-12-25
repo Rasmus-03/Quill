@@ -41,9 +41,19 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   instead of waiting for the 30-second timeout
 - **Solve answers are simplified**: exponential equations such as `2^x = 8` solve to
   `x = 3` (and `2^(x+1) = 8` to `x = 2`) instead of an unsimplified fraction of logarithms;
-  an answer that does not simplify keeps the readable form `x = log(10)/log(2)`. Isolate,
+  an answer that does not simplify keeps the readable form `x = ln(10)/ln(2)`. Isolate,
   Calculate and Solve numeric give the same simplified answers without SolveReal (numeric
   solve rounds to `x = 3` instead of `2.9999999999999996`)
+- **An unresolved equation is never an answer**: Maxima echoes equations it cannot solve
+  in other forms than `x = …` (`sqrt(x) = -1` comes back as `[sqrt(x) = -1]`, `1/sqrt(x) = -2`
+  as `[sqrt(x) = -(1/2)]`); Solve rejects them as restated equations, while the verified
+  real solve behind Isolate, Calculate and Solve numeric filters the false roots and reports
+  `ingen reel løsning` unless SolveReal finds a real root (`cos(x) = x` gives `0.7390851`).
+  Identities such as `0=0` are rejected as restated equations. A mixed list keeps its resolved
+  roots and drops the echoed part (`x^(2/3) = 4` gives `x = 8`; the unresolved branch is not
+  shown). With SolveReal installed, exact mode keeps decimal input exact (`x + y = 3,
+  x - y = 0,5` gives `7/4` and `5/4`, a Taylor series at `0,5` keeps `sin(1/2)`,
+  `0,5x + 0,25 = 1` gives `3/2` and `x^2 = 2.0` gives `±sqrt(2)`) instead of returning floats
 - **Solve numeric gives answers**: with SolveReal installed, `Solve numeric` returned the
   equation unchanged for an equation with a parameter or a second unknown (`x² = a`, or
   `x² + y = 1` for `y`); those now use a real solve floated to decimals, and an `nsolve`
@@ -53,7 +63,7 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   gives an error instead of a fake answer
 - **School math constants in every command**: a lone `e` is Euler's number and `ln` is the
   natural logarithm in all math commands, not only in graphs: `ln(e)` gives 1, `ln(x)`
-  differentiates to `1/x`, and `e^x = 2` solves to `x = log(2)` (or `0.693147` numerically).
+  differentiates to `1/x`, and `e^x = 2` solves to `x = ln(2)` (or `0.693147` numerically).
   A graph that uses `e` as its axis variable still takes `e` as the variable. Answers show
   `0.7390851` instead of `7.390851e-1`, units print without the ezunits marker or a trailing
   `.0` (`25/18 m/s`, `2500 m`), step-by-step roots have no `.0`, and Solve and Calculate

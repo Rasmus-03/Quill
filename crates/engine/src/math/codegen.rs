@@ -54,7 +54,7 @@ fn push_wrapped<'a>(stack: &mut Vec<Task<'a>>, expr: &'a Expr, open: &'a str, cl
     stack.push(Task::Str(open));
 }
 
-fn render(expr: &Expr) -> String {
+fn render_with(expr: &Expr, school_logs: bool) -> String {
     let mut out = String::new();
     let mut tasks = vec![Task::Expr(expr)];
     while let Some(task) = tasks.pop() {
@@ -155,18 +155,34 @@ fn render(expr: &Expr) -> String {
                     }));
                     push_child(&mut tasks, left, 2, false);
                 }
-                Expr::Call { name, args, .. } => {
-                    tasks.push(Task::Str(")"));
-                    for (i, arg) in args.iter().enumerate().rev() {
+                Expr::Call { name, args, .. } => match (school_logs, name.as_str(), args.as_slice()) {
+                    (true, "log", [arg]) => {
+                        // School `log(x)` is base-10: Maxima's `log` is natural.
+                        tasks.push(Task::Str(")/log(10))"));
                         tasks.push(Task::Expr(arg));
-                        if i > 0 {
-                            tasks.push(Task::Str(","));
-                        }
+                        tasks.push(Task::Str("(log("));
                     }
-                    tasks.push(Task::Str("("));
-                    // School notation `ln` is Maxima's natural-log function `log`.
-                    tasks.push(Task::Str(if name == "ln" { "log" } else { name.as_str() }));
-                }
+                    (true, "log", [a, b]) => {
+                        // School `log(a,b)` is base-b.
+                        tasks.push(Task::Str("))"));
+                        tasks.push(Task::Expr(b));
+                        tasks.push(Task::Str(")/log("));
+                        tasks.push(Task::Expr(a));
+                        tasks.push(Task::Str("(log("));
+                    }
+                    _ => {
+                        tasks.push(Task::Str(")"));
+                        for (i, arg) in args.iter().enumerate().rev() {
+                            tasks.push(Task::Expr(arg));
+                            if i > 0 {
+                                tasks.push(Task::Str(","));
+                            }
+                        }
+                        tasks.push(Task::Str("("));
+                        // School `ln` is Maxima's natural-log function `log`.
+                        tasks.push(Task::Str(if name == "ln" { "log" } else { name.as_str() }));
+                    }
+                },
                 Expr::List { items, .. } => {
                     tasks.push(Task::Str("]"));
                     for (i, item) in items.iter().enumerate().rev() {
@@ -208,9 +224,16 @@ fn render(expr: &Expr) -> String {
     out
 }
 
-/// Render an AST expression as Maxima source.
+/// Render an AST expression as Maxima source for school commands: school
+/// `log(x)` and `log(a,b)` become base-10/base-b ratios.
 pub(crate) fn to_maxima(expr: &Expr) -> String {
-    render(expr)
+    render_with(expr, true)
+}
+
+/// Render an AST expression as raw Maxima source: `log(...)` keeps Maxima's
+/// natural-log meaning (used by the raw Maxima document command).
+pub(crate) fn to_maxima_raw(expr: &Expr) -> String {
+    render_with(expr, false)
 }
 
 /// A Maxima batch command built from typed AST inputs.
@@ -231,8 +254,8 @@ pub(crate) enum MaximaCommand {
     UnitConvert { number: Expr, unit: Expr, target: Expr, float: bool },
     LinearSolve { equations: Vec<Expr>, variables: Vec<String> },
     CoefficientBlock { lhs: Expr, rhs: Expr, variable: String },
-    VectorDot(Expr),
-    VectorCross(Expr),
+    VectorDot { u: Expr, v: Expr },
+    VectorCross { u: Expr, v: Expr },
     VectorNorm(Expr),
     Rotate3d { vector: Expr, axis: RotationAxis, degrees: f64 },
 }
@@ -306,12 +329,12 @@ impl MaximaCommand {
         Self::CoefficientBlock { lhs, rhs, variable: variable.into() }
     }
 
-    pub(crate) fn vector_dot(vector: Expr) -> Self {
-        Self::VectorDot(vector)
+    pub(crate) fn vector_dot(u: Expr, v: Expr) -> Self {
+        Self::VectorDot { u, v }
     }
 
-    pub(crate) fn vector_cross(vector: Expr) -> Self {
-        Self::VectorCross(vector)
+    pub(crate) fn vector_cross(u: Expr, v: Expr) -> Self {
+        Self::VectorCross { u, v }
     }
 
     pub(crate) fn vector_norm(vector: Expr) -> Self {
@@ -343,7 +366,13 @@ impl MaximaCommand {
             Self::Solve { equation, variable } => simplified_solve(&to_maxima(equation), variable),
             Self::SolveNumeric { equation, variable } => format!("nsolve({},{variable})", to_maxima(equation)),
             Self::RealSolve { equation, variable, use_solvereal, float } => {
-                let inner = real_solve_code(&to_maxima(equation), variable, *use_solvereal);
+                let inner = if *use_solvereal && !*float {
+                    // SolveReal keeps decimal literals as floats; exact mode
+                    // sends them as fractions so `0,5` gives `3/2`, not `1.5`.
+                    real_solve_code(&to_maxima(&rationalize_decimals(equation)), variable, true)
+                } else {
+                    real_solve_code(&to_maxima(equation), variable, *use_solvereal)
+                };
                 if *float { format!("float({inner})") } else { inner }
             }
             Self::PolySolve { equation, variable } => {
@@ -373,17 +402,18 @@ impl MaximaCommand {
                 let mut out = String::new();
                 let _ = write!(
                     out,
-                    "block([e: expand({}) - ({}), A, B, C], A: coeff(e, {variable}, 2), B: coeff(e, {variable}, 1), C: coeff(e, {variable}, 0), if A=0 and B=0 then NONE else if A=0 then [0, B, C, NONE] else [A, B/A, C/A, (B/A)^2-4*(C/A)])",
+                    "block([e: expand(({}) - ({})), A, B, C], A: coeff(e, {variable}, 2), B: coeff(e, {variable}, 1), C: coeff(e, {variable}, 0), if A=0 and B=0 then NONE else if A=0 then [0, B, C, NONE] else [A, B/A, C/A, (B/A)^2-4*(C/A)])",
                     to_maxima(lhs),
                     to_maxima(rhs)
                 );
                 out
             }
-            Self::VectorDot(vector) => {
-                let v = to_maxima(vector);
-                format!("sum({v}[i]*{v}[i],i,1,length({v}))")
+            Self::VectorDot { u, v } => {
+                let u = to_maxima(u);
+                let v = to_maxima(v);
+                format!("sum({u}[i]*{v}[i],i,1,length({u}))")
             }
-            Self::VectorCross(vector) => format!("cross_product({})", to_maxima(vector)),
+            Self::VectorCross { u, v } => format!("express({} ~ {})", to_maxima(u), to_maxima(v)),
             Self::VectorNorm(vector) => {
                 let v = to_maxima(vector);
                 format!("sqrt(sum({v}[i]^2,i,1,length({v})))")
@@ -402,7 +432,7 @@ impl MaximaCommand {
                     Expr::List { items, .. } => items.iter().map(to_maxima).collect::<Vec<_>>().join(","),
                     other => to_maxima(other),
                 };
-                format!("{rotation}.matrix([{elements}]).transpose()")
+                format!("{rotation}.transpose(matrix([{elements}]))")
             }
         }
     }
@@ -414,6 +444,73 @@ pub(crate) fn render_definition(def: &DefinitionAst) -> String {
         format!("{} : {}", def.name, to_maxima(&def.body))
     } else {
         format!("{}({}) := {}", def.name, def.params.join(","), to_maxima(&def.body))
+    }
+}
+
+/// Parse a decimal or exponent number literal into an exact fraction
+/// (`0.5` → `1/2`, `1.5e-2` → `3/200`). Plain integers, digit strings and
+/// exponents that overflow `u128` return `None` and stay as written.
+fn exact_fraction(text: &str) -> Option<(u128, u128)> {
+    if !text.contains(['.', 'e', 'E']) {
+        return None;
+    }
+    let (mantissa, exp) = match text.find(['e', 'E']) {
+        Some(i) => (&text[..i], text[i + 1..].parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{int_part}{frac_part}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut num: u128 = digits.parse().ok()?;
+    let mut den: u128 = 10u128.checked_pow(frac_part.len() as u32)?;
+    if exp > 0 {
+        num = num.checked_mul(10u128.checked_pow(u32::try_from(exp).ok()?)?)?;
+    } else if exp < 0 {
+        den = den.checked_mul(10u128.checked_pow(exp.unsigned_abs())?)?;
+    }
+    let g = gcd(num, den);
+    Some((num / g, den / g))
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Rewrite decimal number literals as exact fractions so exact-mode solving
+/// with SolveReal does not turn `0,5` or `2.0` into floats.
+fn rationalize_decimals(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Number { text, span } => match exact_fraction(text) {
+            Some((num, 1)) => Expr::Number { text: num.to_string(), span: *span },
+            Some((num, den)) => Expr::Binary {
+                op: BinaryOp::Div,
+                left: Box::new(Expr::Number { text: num.to_string(), span: *span }),
+                right: Box::new(Expr::Number { text: den.to_string(), span: *span }),
+                span: *span,
+            },
+            None => expr.clone(),
+        },
+        Expr::Unary { op, expr: inner, span } => Expr::Unary { op: *op, expr: Box::new(rationalize_decimals(inner)), span: *span },
+        Expr::Binary { op, left, right, span } => {
+            Expr::Binary { op: *op, left: Box::new(rationalize_decimals(left)), right: Box::new(rationalize_decimals(right)), span: *span }
+        }
+        Expr::Relation { op, left, right, span } => {
+            Expr::Relation { op: *op, left: Box::new(rationalize_decimals(left)), right: Box::new(rationalize_decimals(right)), span: *span }
+        }
+        Expr::Call { name, args, span } => Expr::Call { name: name.clone(), args: args.iter().map(rationalize_decimals).collect(), span: *span },
+        Expr::List { items, span } => Expr::List { items: items.iter().map(rationalize_decimals).collect(), span: *span },
+        Expr::Set { items, span } => Expr::Set { items: items.iter().map(rationalize_decimals).collect(), span: *span },
+        Expr::Index { target, indices, span } => {
+            Expr::Index { target: Box::new(rationalize_decimals(target)), indices: indices.iter().map(rationalize_decimals).collect(), span: *span }
+        }
+        Expr::Symbol { .. } => expr.clone(),
     }
 }
 
@@ -432,7 +529,7 @@ fn real_solve_code(equation: &str, variable: &str, use_solvereal: bool) -> Strin
     }
     let solved = simplified_solve(equation, variable);
     format!(
-        "block([_s: {solved}], _s: if _s=[] then [] else sublist(_s, lambda([_e], freeof(%i, rhs(_e)))), sublist(_s, lambda([_e2], block([_c: errcatch(ev({equation},{variable}=rhs(_e2)))], _c # [] and first(_c) # false))))"
+        "block([_s: {solved}], _s: if listp(_s) and _s # [] then sublist(_s, lambda([_e], freeof(%i, rhs(_e)))) else _s, if listp(_s) then sublist(_s, lambda([_e2], block([_r: errcatch(is(equal(ev(lhs({equation}),{variable}=rhs(_e2)), ev(rhs({equation}),{variable}=rhs(_e2)))))], _r # [] and is(first(_r) # false)))) else _s)"
     )
 }
 
@@ -470,16 +567,51 @@ mod tests {
         assert!(solved.starts_with("block([_q: solve(x^2 = 4,x)], if _q=[] then [] else block([_r: errcatch(logcontract(radcan(_q)))],"), "{solved}");
         let real = MaximaCommand::real_solve(eq.clone(), "x", false, false).to_maxima();
         assert!(real.starts_with("block([_s: block([_q: solve(x^2 = 4,x)]"), "{real}");
+        assert!(real.contains("block([_r: errcatch(is(equal(ev(lhs(x^2 = 4),x=rhs(_e2)), ev(rhs(x^2 = 4),x=rhs(_e2)))))]"), "{real}");
+        assert!(real.contains("_r # [] and is(first(_r) # false)"), "{real}");
         assert!(MaximaCommand::real_solve(eq.clone(), "x", false, true).to_maxima().starts_with("float(block("));
+        let decimal = Expr::relation(RelationOp::Eq, Expr::binary(BinaryOp::Mul, Expr::number("0.5"), Expr::symbol("x")), Expr::number("2.0"));
+        assert_eq!(MaximaCommand::real_solve(decimal.clone(), "x", true, false).to_maxima(), "solvereal(1/2*x = 2,x)");
+        assert_eq!(MaximaCommand::real_solve(decimal, "x", true, true).to_maxima(), "float(solvereal(0.5*x = 2.0,x))");
+        assert_eq!(exact_fraction("0.333"), Some((333, 1000)));
+        assert_eq!(exact_fraction("1.5e-2"), Some((3, 200)));
+        assert_eq!(exact_fraction("0.0"), Some((0, 1)));
+        assert_eq!(exact_fraction("5."), Some((5, 1)));
+        assert_eq!(exact_fraction(".5"), Some((1, 2)));
+        assert_eq!(exact_fraction("1e3"), Some((1000, 1)));
+        assert_eq!(exact_fraction("1e40"), None);
+        assert_eq!(exact_fraction("1e-40"), None);
+        assert_eq!(exact_fraction("12"), None);
         assert_eq!(to_maxima(&Expr::call("ln", vec![Expr::symbol("x")])), "log(x)");
+        let school = |source: &str| to_maxima(&crate::math::pipeline::parse_school_checked(source, &[]).expect(source));
+        assert_eq!(school("ln(e)"), "log(%e)");
+        assert_eq!(school("log(10)"), "(log(10)/log(10))");
+        assert_eq!(school("log(8,2)"), "(log(8)/log(2))");
+        assert_eq!(school("log(1.5)"), "(log(1.5)/log(10))");
+        assert_eq!(school("e^x = 2"), "%e^x = 2");
+        let raw = crate::math::pipeline::parse_raw_checked("log(%e)", &[]).expect("raw log");
+        assert_eq!(to_maxima_raw(&raw), "log(%e)");
+        assert_eq!(to_maxima(&raw), "(log(%e)/log(10))");
         assert_eq!(
             MaximaCommand::poly_solve(Expr::relation(RelationOp::Gt, Expr::symbol("x"), Expr::number("0")), "x").to_maxima(),
             "to_poly_solve([x > 0],[x])"
         );
         assert_eq!(MaximaCommand::taylor(Expr::call("sin", vec![Expr::symbol("x")]), "x", Expr::number("0"), 3).to_maxima(), "taylor(sin(x),x,0,3)");
+        let u = Expr::list(vec![Expr::number("1"), Expr::number("2")]);
+        let v = Expr::list(vec![Expr::number("3"), Expr::number("4")]);
+        assert_eq!(MaximaCommand::vector_dot(u.clone(), v.clone()).to_maxima(), "sum([1,2][i]*[3,4][i],i,1,length([1,2]))");
+        let a = Expr::list(vec![Expr::number("1"), Expr::number("2"), Expr::number("3")]);
+        let b = Expr::list(vec![Expr::number("4"), Expr::number("5"), Expr::number("6")]);
+        assert_eq!(MaximaCommand::vector_cross(a, b).to_maxima(), "express([1,2,3] ~ [4,5,6])");
         assert_eq!(
-            MaximaCommand::vector_dot(Expr::list(vec![Expr::number("1"), Expr::number("2")])).to_maxima(),
-            "sum([1,2][i]*[1,2][i],i,1,length([1,2]))"
+            MaximaCommand::coefficient_block(Expr::binary(BinaryOp::Pow, Expr::symbol("x"), Expr::number("2")), Expr::number("4"), "x").to_maxima(),
+            "block([e: expand((x^2) - (4)), A, B, C], A: coeff(e, x, 2), B: coeff(e, x, 1), C: coeff(e, x, 0), if A=0 and B=0 then NONE else if A=0 then [0, B, C, NONE] else [A, B/A, C/A, (B/A)^2-4*(C/A)])"
+        );
+        let rotation =
+            MaximaCommand::rotate_3d(Expr::list(vec![Expr::symbol("x"), Expr::symbol("y"), Expr::symbol("z")]), RotationAxis::Z, 90.0).to_maxima();
+        assert_eq!(
+            rotation,
+            "matrix([cos((90*%pi/180)),-sin((90*%pi/180)),0],[sin((90*%pi/180)),cos((90*%pi/180)),0],[0,0,1]).transpose(matrix([x,y,z]))"
         );
         assert_eq!(MaximaCommand::unit_convert(Expr::number("5"), Expr::symbol("km"), Expr::symbol("m"), false).to_maxima(), "((5 ` (km)) `` (m))");
     }

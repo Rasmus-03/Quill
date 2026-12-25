@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 
 use crate::math::ast::{Expr, RelationOp};
-use crate::math::codegen::{MaximaCommand, render_definition, to_maxima};
+use crate::math::codegen::{MaximaCommand, render_definition, to_maxima, to_maxima_raw};
 use crate::math::error::MathError;
 pub(crate) use crate::math::notation::dots;
 #[cfg(test)]
@@ -152,6 +152,9 @@ pub(crate) fn base_prelude() -> Vec<String> {
     let mut pre = vec!["display2d:false".to_string(), "ratprint:false".to_string()];
     if let Some(p) = solvereal_path() {
         pre.push(format!("load(\"{p}\")"));
+        // SolveReal sets keepfloat:true when it loads; exact school answers
+        // (`0,5` → `1/2`, `7/4`) must stay exact like they do without it.
+        pre.push("keepfloat:false".to_string());
     }
     pre
 }
@@ -694,14 +697,15 @@ fn is_lone_atom(inner: &str) -> bool {
 
 /// Display pipeline for computed answers (school notation, Danish):
 /// bigfloat (`1.9b0` → `1.9`), `%union` intervals (`… eller …`),
-/// `%pi`/`%e`/`%i` constants, empty real solutions, `⋅` for `*`.
+/// Maxima `log(...)` → `ln(...)`, `%pi`/`%e`/`%i` constants, empty real
+/// solutions, `⋅` for `*`.
 fn pretty_answer(result: &str) -> String {
     if result.starts_with("$$") {
         return result.to_string();
     }
     let t = result.trim();
     if t == "[]" {
-        return "no real solution".to_string();
+        return "ingen reel løsning".to_string();
     }
     let mut s = t.to_string();
     if s.starts_with("%union(") && s.ends_with(')') {
@@ -712,10 +716,11 @@ fn pretty_answer(result: &str) -> String {
             .filter(|p| !p.is_empty())
             .collect();
         if !parts.is_empty() {
-            s = parts.join(" or ");
+            s = parts.join(" eller ");
         }
     }
     s = unbigfloat(&s);
+    s = replace_log_with_ln(&s);
     s = expand_small_exponents(&s);
     // ezunits puts a unit marker between value and unit: `25/18 ` m/s`.
     s = s.replace(" ` ", " ");
@@ -725,6 +730,27 @@ fn pretty_answer(result: &str) -> String {
     answer_dots(&s)
 }
 
+/// Maxima prints the natural logarithm as `log(...)`; school notation is
+/// `ln(...)`. Only the whole function name is renamed (`catalog(` and
+/// `log_gamma(` stay as they are).
+fn replace_log_with_ln(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let left_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'%' | b'\\'));
+        if left_ok && s[i..].starts_with("log(") {
+            out.push_str("ln(");
+            i += 4;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Maxima bigfloat (`1.895494b0`, `2.5b+3`) → plain/e-notation.
 pub(crate) fn unbigfloat(s: &str) -> String {
     let b = s.as_bytes();
@@ -732,6 +758,11 @@ pub(crate) fn unbigfloat(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'b' && i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') && i + 1 < b.len() {
+            let mut start = i;
+            while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.') {
+                start -= 1;
+            }
+            let boundary = start == 0 || !(b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'_' | b'%'));
             let mut j = i + 1;
             if b[j] == b'+' || b[j] == b'-' {
                 j += 1;
@@ -740,7 +771,7 @@ pub(crate) fn unbigfloat(s: &str) -> String {
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
-            if j > k {
+            if boundary && j > k {
                 // Exponent zero (b0, b+0, b-00): drop the suffix.
                 if s[k..j].trim_start_matches(['+', '-']).trim_start_matches('0').is_empty() {
                     i = j;
@@ -766,7 +797,7 @@ fn expand_small_exponents(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'e' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+        if (bytes[i] == b'e' || bytes[i] == b'E') && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             let mut start = i;
             while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
                 start -= 1;
@@ -828,7 +859,11 @@ fn unpercent_consts(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while !rest.is_empty() {
-        let hit = if rest.starts_with("%pi") {
+        let pos = s.len() - rest.len();
+        let left_ok = pos == 0 || !s[..pos].chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '%' | '\\'));
+        let hit = if !left_ok {
+            None
+        } else if rest.starts_with("%pi") {
             Some(("%pi", "π"))
         } else if rest.starts_with("%e") {
             Some(("%e", "e"))
@@ -1134,7 +1169,7 @@ fn beregn(s: &mut Session, v: &Value) -> CmdResult {
     if out.is_empty() {
         return Err(no_solution_error("Could not calculate", restated, last_err));
     }
-    apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
+    apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" eller ")))
 }
 
 /// Trinvis løsning: school steps (Danish) down to the verified answer.
@@ -1284,7 +1319,7 @@ fn trin(s: &mut Session, v: &Value) -> CmdResult {
             return Err(MathError::solve("Real solve disagrees with the discriminant; use Isolate").into());
         }
         let shown: Vec<String> = roots.iter().map(|r| pretty_answer(r)).collect();
-        let answer = if shown.is_empty() { "no real solution".to_string() } else { shown.join(" eller ") };
+        let answer = if shown.is_empty() { "ingen reel løsning".to_string() } else { shown.join(" eller ") };
         let steps = quad_steps_text(raw, &var, &a, &p, &q, &d2, &shown);
         apply_steps(s, &steps, &answer)
     }
@@ -1298,8 +1333,8 @@ fn answer_roots(var: &str, ans: &str) -> Option<Vec<String>> {
     let inner = ans.trim().strip_prefix('[')?.strip_suffix(']')?;
     let mut out = Vec::new();
     for part in split_top(inner) {
-        let (lhs, r) = part.split_once('=')?;
-        if !lhs.trim().ends_with(var) {
+        let (lhs, r) = equation_sides(&part)?;
+        if lhs.trim() != var {
             return None;
         }
         out.push(r.trim().to_string());
@@ -1307,11 +1342,89 @@ fn answer_roots(var: &str, ans: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// True when a solver answer still contains the solved variable, like
-/// `[x = cos(x)]` from `solve(cos(x)=x,x)`: the equation restated, not a
-/// numeric solution.
+/// Split `lhs = rhs` at a top-level `=`, ignoring relational operators
+/// such as `<=` and `>=`.
+fn equation_sides(part: &str) -> Option<(&str, &str)> {
+    let b = part.as_bytes();
+    let mut depth = 0usize;
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 => {
+                let prev = if i > 0 { b[i - 1] } else { 0 };
+                let next = b.get(i + 1).copied().unwrap_or(0);
+                if matches!(prev, b'<' | b'>' | b'!' | b'#') || next == b'=' {
+                    return None;
+                }
+                return Some((&part[..i], &part[i + 1..]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// One Maxima answer list with echoed equations handled.
+enum FilteredAnswer {
+    /// The answer to show, with echoed entries removed if there were any.
+    Kept(String),
+    /// Every entry was the equation echoed back: no solution was found.
+    Restated,
+}
+
+/// True when one entry of a solver answer list is the equation echoed
+/// back: `x = cos(x)` (the solved variable on the right) or
+/// `sqrt(x) = -1` (the solved variable inside an unresolved left side).
+fn part_is_echoed(var: &str, part: &str) -> bool {
+    let Some((lhs, rhs)) = equation_sides(part) else {
+        return false;
+    };
+    if lhs.trim() == var { mentions_name(rhs, var) } else { mentions_name(part, var) }
+}
+
+fn is_bracketed(ans: &str) -> bool {
+    let t = ans.trim();
+    t.strip_prefix('[').and_then(|s| s.strip_suffix(']')).is_some()
+}
+
+/// Keep only the entries of a bracketed answer list that `keep` accepts.
+/// An empty list (`[]`) stays as it is; a list where nothing is kept is a
+/// restated equation, not an answer.
+fn filter_list(ans: &str, keep: impl Fn(&str) -> bool) -> FilteredAnswer {
+    let t = ans.trim();
+    let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return FilteredAnswer::Kept(ans.to_string());
+    };
+    let parts = split_top(inner);
+    if parts.is_empty() || parts.iter().all(|part| keep(part)) {
+        return FilteredAnswer::Kept(ans.to_string());
+    }
+    let kept: Vec<&str> = parts.iter().filter(|part| keep(part)).map(String::as_str).collect();
+    if kept.is_empty() { FilteredAnswer::Restated } else { FilteredAnswer::Kept(format!("[{}]", kept.join(","))) }
+}
+
+/// Drop echoed equations from a solver answer list: `x = 8,x^(1/3) = -2`
+/// keeps `[x = 8]`; `[sqrt(x) = -1]` and `[x = cos(x)]` are restated.
+/// Other output (unions, bare values) is left to the caller.
+fn filter_resolved(var: &str, ans: &str) -> FilteredAnswer {
+    // An identity equation comes back as `all` (or `[all]`): it did not
+    // isolate or solve anything, so it is not an answer.
+    let t = ans.trim();
+    if t == "all" || t == "[all]" {
+        return FilteredAnswer::Restated;
+    }
+    if !is_bracketed(ans) {
+        return FilteredAnswer::Kept(ans.to_string());
+    }
+    filter_list(ans, |part| !part_is_echoed(var, part))
+}
+
+/// True when a solver answer is only the equation echoed back, like
+/// `[x = cos(x)]` from `solve(cos(x)=x,x)` or `[sqrt(x) = -1]` from
+/// `solve(sqrt(x)=-1,x)`.
 fn answer_restates_var(var: &str, ans: &str) -> bool {
-    answer_roots(var, ans).is_some_and(|roots| roots.iter().any(|rhs| mentions_name(rhs, var)))
+    matches!(filter_resolved(var, ans), FilteredAnswer::Restated)
 }
 
 /// True when `name` occurs in `s` as a whole identifier (`x` in `cos(x)`,
@@ -1406,7 +1519,7 @@ fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
                 s.math_last = Some(r);
                 sel_result(s)
             }
-            Err(e) => Err(MathError::Maxima(e.with_context("Maxima-fejl")).into()),
+            Err(e) => Err(MathError::Maxima(e.with_context("Maxima error")).into()),
         };
     }
     let (input, target) = math_input(s)?;
@@ -1416,10 +1529,9 @@ fn maxima_cmd(s: &mut Session, v: &Value) -> CmdResult {
     // in an equation. (The {"cmd"} variant above is the explicit unchecked
     // escape hatch.)
     let expr = parse_raw_checked(input.trim(), &allowed)?;
-    let cmd = MaximaCommand::eval(expr);
-    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
+    match batch(s, &base_prelude(), &d, &to_maxima_raw(&expr)) {
         Ok(r) => apply_result(s, target, input.trim(), r.trim()),
-        Err(e) => Err(MathError::Maxima(e.with_context("Maxima-fejl")).into()),
+        Err(e) => Err(MathError::Maxima(e.with_context("Maxima error")).into()),
     }
 }
 
@@ -1555,22 +1667,25 @@ fn isoler(s: &mut Session, v: &Value) -> CmdResult {
             VarPick::Many(vars) => return ask_var(s, "math.isoler", vars),
         };
         varname = var.clone();
-        cmds.push(if eq.is_inequality() { MaximaCommand::poly_solve(eq, var) } else { MaximaCommand::real_solve(eq, var, use_solvereal, false) });
+        let inequality = eq.is_inequality();
+        let cmd =
+            if inequality { MaximaCommand::poly_solve(eq, var.clone()) } else { MaximaCommand::real_solve(eq, var.clone(), use_solvereal, false) };
+        cmds.push((cmd, var, inequality));
     }
     let pre = base_prelude();
     let mut out = Vec::new();
     let mut last_err: Option<MaximaError> = None;
-    for c in &cmds {
-        match run_prepared(s, &pre, &d, c) {
-            Ok(r) => push_unique(&mut out, r),
-            Err(e) => last_err = Some(e),
-        }
+    let mut restated: Option<String> = None;
+    for (c, var, inequality) in &cmds {
+        let result = run_prepared(s, &pre, &d, c);
+        let solved = if *inequality { None } else { Some(var.as_str()) };
+        collect_solution(&mut out, &mut restated, &mut last_err, solved, result);
     }
     let context = format!("Could not isolate {varname}");
     if out.is_empty() {
-        return Err(last_maxima_error(last_err, &context));
+        return Err(no_solution_error(&context, restated, last_err));
     }
-    match apply_result(s, target, input.trim(), &out.join(" or ")) {
+    match apply_result(s, target, input.trim(), &out.join(" eller ")) {
         Ok(r) => Ok(r),
         Err(e) => Err(match e {
             CmdError::Math(math) => CmdError::Math(math.with_context(&context)),
@@ -1597,8 +1712,16 @@ fn collect_solution(
     result: Result<String, MaximaError>,
 ) {
     match result {
-        Ok(r) if solved.is_some_and(|v| answer_restates_var(v, &r)) => *restated = Some(r),
-        Ok(r) => push_unique(out, r),
+        Ok(r) => {
+            let filtered = match solved {
+                Some(v) => filter_resolved(v, &r),
+                None => FilteredAnswer::Kept(r.clone()),
+            };
+            match filtered {
+                FilteredAnswer::Restated => *restated = Some(r),
+                FilteredAnswer::Kept(kept) => push_unique(out, kept),
+            }
+        }
         Err(e) => *last_err = Some(e),
     }
 }
@@ -1659,7 +1782,7 @@ fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
     if out.is_empty() {
         return Err(no_solution_error("Could not solve", restated, last_err));
     }
-    apply_result(s, target, input.trim(), &out.join(" or "))
+    apply_result(s, target, input.trim(), &out.join(" eller "))
 }
 
 /// Solve numeric. With SolveReal installed, a one-variable equation uses
@@ -1692,7 +1815,7 @@ fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
             let one_unknown = eq.free_variables().into_iter().all(|name| name == var || constants.contains(&name.as_str()));
             if use_solvereal && one_unknown {
                 let numeric = run_prepared(s, &pre, &d, &MaximaCommand::solve_numeric(eq.clone(), var.clone()));
-                let usable = matches!(&numeric, Ok(r) if answer_roots(&var, r).is_some());
+                let usable = matches!(&numeric, Ok(r) if answer_roots(&var, r).is_some() && !answer_restates_var(&var, r));
                 if usable {
                     numeric
                 } else {
@@ -1711,7 +1834,7 @@ fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
     if out.is_empty() {
         return Err(no_solution_error("Could not solve numerically", restated, last_err));
     }
-    apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" or ")))
+    apply_result(s, target, input.trim(), &trim_float_zeros(&out.join(" eller ")))
 }
 
 /// Solve equation system: `x+y=3, 2x-y=0` → alle variable på én gang.
@@ -2267,10 +2390,14 @@ mod tests {
 
     #[test]
     fn pretty_answer_schools_the_output() {
-        assert_eq!(pretty_answer("[]"), "no real solution");
+        assert_eq!(pretty_answer("[]"), "ingen reel løsning");
         assert_eq!(pretty_answer("[x = 1.895494b0]"), "[x = 1.895494]");
         assert_eq!(pretty_answer("1.9b+3"), "1.9e+3");
-        assert_eq!(pretty_answer("%union([2 < x],[x < -2])"), "2 < x or x < -2");
+        assert_eq!(pretty_answer("%union([2 < x],[x < -2])"), "2 < x eller x < -2");
+        assert_eq!(pretty_answer("log(2)"), "ln(2)");
+        assert_eq!(pretty_answer("log(10)/log(2)"), "ln(10)/ln(2)");
+        assert_eq!(pretty_answer("log_gamma(x)"), "log_gamma(x)");
+        assert_eq!(pretty_answer("catalog(x)"), "catalog(x)");
         assert_eq!(pretty_answer("[x = %e^2]"), "[x = e^2]");
         assert_eq!(pretty_answer(&"y = %e^x⋅%c".replace('⋅', "*")), "y = e^x⋅C");
         assert_eq!(pretty_answer("%pi"), "π");
@@ -2285,13 +2412,24 @@ mod tests {
     }
 
     #[test]
+    fn helper_display_rewrites_respect_word_boundaries() {
+        assert_eq!(unbigfloat("1.9b0"), "1.9");
+        assert_eq!(unbigfloat("x1b0"), "x1b0");
+        assert_eq!(expand_small_exponents("1.0E-2"), "0.01");
+        assert_eq!(expand_small_exponents("x1e-2"), "x1e-2");
+        assert_eq!(unpercent_consts("%pi"), "π");
+        assert_eq!(unpercent_consts("x%pi"), "x%pi");
+        assert_eq!(unpercent_consts("2%pi"), "2%pi");
+    }
+
+    #[test]
     #[ignore]
     fn pole_solution_is_rejected() {
         // (x^2-1)/(x-1)=2 holds nowhere (x=1 is 0/0): no solution, not x=1.
         let mut s = s();
         select_all(&mut s, "(x^2-1)/(x-1)=2");
         run(&mut s, "math.isoler", json!({"var": "x"}));
-        assert!(text(&s).contains("no real solution"), "got {}", text(&s));
+        assert!(text(&s).contains("ingen reel løsning"), "got {}", text(&s));
     }
 
     #[test]
@@ -2723,7 +2861,7 @@ mod tests {
         let mut s = s();
         let err = s.run("math.maxima", &json!({"cmd": cmd})).unwrap_err();
         assert_eq!(err.math_kind(), Some(crate::MathErrorKind::Maxima(crate::MaximaErrorKind::InputTooLarge)), "{err}");
-        assert!(err.to_string().contains("Maxima-fejl"), "{err}");
+        assert!(err.to_string().contains("Maxima error"), "{err}");
         assert!(err.to_string().contains("longer than"), "{err}");
     }
 
@@ -2963,7 +3101,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "isolate took {:?}", started.elapsed());
         let out = text(&session);
         assert!(out.contains("c = -") && out.contains("x^2"), "got {out}");
-        assert!(!out.contains(" or "), "the two ± branches give the same answer once: {out}");
+        assert!(!out.contains(" eller "), "the two ± branches give the same answer once: {out}");
         // Solve asks the same sign question and also shows the shared answer once.
         let mut solve = s();
         select_all(&mut solve, "x = (-b ± sqrt(b^2-4ac))/(2a)");
@@ -3025,7 +3163,7 @@ mod tests {
         let mut none = s();
         select_all(&mut none, "x^2 = -1");
         run(&mut none, "math.solvenum", json!({}));
-        assert!(text(&none).contains("no real solution"), "got {}", text(&none));
+        assert!(text(&none).contains("ingen reel løsning"), "got {}", text(&none));
 
         if solvereal_path().is_some() {
             let mut cosine = s();
@@ -3082,11 +3220,23 @@ mod tests {
         run(&mut diff, "math.diff", json!({}));
         assert_eq!(text(&diff), "ln(x) = 1/x");
 
+        let mut log10 = s();
+        select_all(&mut log10, "log(10)");
+        run(&mut log10, "math.beregn", json!({}));
+        assert_eq!(text(&log10), "log(10) = 1");
+
+        let mut log2 = s();
+        select_all(&mut log2, "log(8,2)");
+        run(&mut log2, "math.beregn", json!({}));
+        let out = text(&log2);
+        let answer = out.split_once(" = ").map(|(_, a)| a).unwrap_or("");
+        assert!(answer.contains("ln(8)/ln(2)") && !answer.contains("log("), "got {out}");
+
         let mut solve = s();
         select_all(&mut solve, "e^x=2");
         run(&mut solve, "math.solve", json!({}));
         let out = text(&solve);
-        assert!(out.contains("x = log(2)"), "got {out}");
+        assert!(out.contains("x = ln(2)") && !out.contains("log("), "got {out}");
 
         let mut num = s();
         select_all(&mut num, "e^x=2");
@@ -3098,9 +3248,20 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn raw_maxima_selection_keeps_natural_log() {
+        // `math.maxima` on a document selection is raw Maxima syntax, so
+        // `log(%e)` stays the natural log and does not become base-10.
+        let mut selection = s();
+        select_all(&mut selection, "log(%e)");
+        run(&mut selection, "math.maxima", json!({}));
+        assert!(text(&selection).ends_with("= 1"), "got {}", text(&selection));
+    }
+
+    #[test]
+    #[ignore]
     fn solve_simplifies_logarithm_answers() {
         // Exponential equations come back simplified: 2^x=8 → x = 3 instead
-        // of log(8)/log(2).
+        // of ln(8)/ln(2).
         for cmd in ["math.solve", "math.isoler", "math.beregn", "math.solvenum"] {
             let mut session = s();
             select_all(&mut session, "2^x=8");
@@ -3113,7 +3274,7 @@ mod tests {
         let mut ten = s();
         select_all(&mut ten, "2^x=10");
         run(&mut ten, "math.solve", json!({}));
-        assert!(text(&ten).contains("x = log(10)/log(2)"), "got {}", text(&ten));
+        assert!(text(&ten).contains("x = ln(10)/ln(2)"), "got {}", text(&ten));
 
         let mut shifted = s();
         select_all(&mut shifted, "2^(x+1)=8");
@@ -3131,6 +3292,85 @@ mod tests {
         select_all(&mut restated, "cos(x)=x");
         let err = restated.run("math.solve", &json!({"var": "x"})).unwrap_err();
         assert!(err.to_string().contains("only restated the equation"), "got {err}");
+    }
+
+    #[test]
+    #[ignore]
+    fn non_isolated_equations_are_not_shown_as_answers() {
+        // Maxima echoes sqrt(x) = -1 as [sqrt(x) = -1] and 1/sqrt(x) = -2
+        // as [sqrt(x) = -(1/2)]; the solved variable is not isolated, so
+        // neither is a solution.
+        for eq in ["sqrt(x)=-1", "1/sqrt(x)=-2"] {
+            let mut solve = s();
+            select_all(&mut solve, eq);
+            let err = solve.run("math.solve", &json!({"var": "x"})).unwrap_err();
+            assert!(err.to_string().contains("only restated the equation"), "{eq}: {err}");
+        }
+        // A mixed list keeps the resolved root and drops the echoed part:
+        // x^(2/3) = 4 comes back as x = 8 plus an unresolved x^(1/3) = -2.
+        let mut mixed = s();
+        select_all(&mut mixed, "x^(2/3)=4");
+        run(&mut mixed, "math.solve", json!({"var": "x"}));
+        let out = text(&mixed);
+        assert!(out.contains("x = 8") && !out.contains("x^(1/3)"), "got {out}");
+        let mut mixed_iso = s();
+        select_all(&mut mixed_iso, "x^(2/3)=4");
+        run(&mut mixed_iso, "math.isoler", json!({"var": "x"}));
+        let out = text(&mixed_iso);
+        assert!(out.contains("x = 8") && !out.contains("x^(1/3)"), "got {out}");
+        // An identity equation isolates nothing; a bare `all` must not leak
+        // into the document as an answer in either mode.
+        for ident in ["0=0", "x^0=1"] {
+            let mut identity = s();
+            select_all(&mut identity, ident);
+            let err = identity.run("math.isoler", &json!({"var": "x"})).unwrap_err();
+            assert!(err.to_string().contains("only restated"), "{ident}: {err}");
+        }
+
+        // Without SolveReal, real_solve verifies each root: the echoed
+        // sqrt(x) = -1 fails the check and is filtered out, so every command
+        // reports no real solution instead of a false answer.
+        let mut isolate = s();
+        select_all(&mut isolate, "sqrt(x)=-1");
+        run(&mut isolate, "math.isoler", json!({"var": "x"}));
+        assert!(text(&isolate).contains("ingen reel løsning"), "isolate: {}", text(&isolate));
+
+        for cmd in ["math.beregn", "math.solvenum"] {
+            let mut session = s();
+            select_all(&mut session, "sqrt(x)=-1");
+            run(&mut session, cmd, json!({"var": "x"}));
+            assert!(text(&session).contains("ingen reel løsning"), "{cmd}: {}", text(&session));
+        }
+
+        let mut cosine = s();
+        select_all(&mut cosine, "cos(x)=x");
+        if solvereal_path().is_none() {
+            // Without SolveReal, max solve returns x = cos(x); isolate reports
+            // the echoed equation instead of showing it as a false answer.
+            let err = cosine.run("math.isoler", &json!({"var": "x"})).unwrap_err();
+            assert!(err.to_string().contains("only restated the equation"), "isolate: {err}");
+        } else {
+            run(&mut cosine, "math.isoler", json!({"var": "x"}));
+            assert!(text(&cosine).contains("0.739"), "got {}", text(&cosine));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn exact_answers_keep_decimal_input_exact() {
+        for cmd in ["math.beregn", "math.isoler"] {
+            let mut linear = s();
+            select_all(&mut linear, "0,5*x+0,25=1");
+            run(&mut linear, cmd, json!({}));
+            let out = text(&linear);
+            assert!(out.contains("x = 3/2"), "{cmd}: {out}");
+
+            let mut root = s();
+            select_all(&mut root, "x^2=2.0");
+            run(&mut root, cmd, json!({}));
+            let out = text(&root);
+            assert!(out.contains("sqrt(2)") && !out.contains("1.4142"), "{cmd}: {out}");
+        }
     }
 
     #[test]
@@ -3355,7 +3595,26 @@ mod tests {
         assert!(!answer_restates_var("x", "[x = x1 + 2]"));
         assert!(!answer_restates_var("e", "[e = %e]"));
         assert!(answer_restates_var("x", "[x = %e^x]"));
+        assert!(answer_restates_var("x", "[sqrt(x) = -1]"));
+        assert!(answer_restates_var("x", "[sqrt(x) = -(1/2)]"));
+        assert!(answer_restates_var("x", "[x^2 = 4]"));
+        assert!(!answer_restates_var("x", "[x <= -2,x >= 2]"));
         assert!(!answer_restates_var("x", "garbage"));
+        assert!(!answer_restates_var("x", "[x = 8,x^(1/3) = -2]"));
+    }
+
+    #[test]
+    fn filtered_answers_keep_resolved_roots_and_drop_echoes() {
+        let kept = |f: FilteredAnswer| match f {
+            FilteredAnswer::Kept(s) => s,
+            FilteredAnswer::Restated => panic!("answer was treated as restated"),
+        };
+        assert_eq!(kept(filter_resolved("x", "[x = 8,x^(1/3) = -2]")), "[x = 8]");
+        assert!(matches!(filter_resolved("x", "[sqrt(x) = -1]"), FilteredAnswer::Restated));
+        assert_eq!(kept(filter_resolved("x", "[]")), "[]");
+        assert_eq!(kept(filter_resolved("x", "%union([x < -2],[x > 2])")), "%union([x < -2],[x > 2])");
+        assert!(matches!(filter_resolved("x", "all"), FilteredAnswer::Restated));
+        assert!(matches!(filter_resolved("x", "[all]"), FilteredAnswer::Restated));
     }
 
     #[test]

@@ -139,17 +139,14 @@ pub(crate) fn split_idents(expr: &str, protected: &[String]) -> String {
     out
 }
 
-/// Lone `e` → `%e` (Euler, unless plotting in `e`), `ln(` → `log(`.
-/// School graph notation normalization; runs before parsing.
+/// Lone `e` → `%e` (Euler, unless plotting in `e`).
+/// School graph notation normalization; runs before parsing. `ln(` is kept
+/// as `ln(` so codegen maps it to Maxima's natural log while school `log`
+/// stays the base-10 / base-b logarithm.
 pub(crate) fn school_consts(expr: &str, var: &str) -> String {
     let mut out = String::with_capacity(expr.len() + 4);
     let mut rest = expr;
     while !rest.is_empty() {
-        if rest.starts_with("ln(") {
-            out.push_str("log(");
-            rest = &rest[3..];
-            continue;
-        }
         if rest.starts_with('e') && var != "e" {
             let after = &rest[1..];
             let prev_ok = out.is_empty() || !out.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '%');
@@ -176,7 +173,9 @@ pub(crate) fn is_func(name: &str) -> bool {
 /// Safe functions that take exactly one argument. A numeric comma inside a
 /// call to one of these is a Danish decimal comma (`sin(1,5)` → `sin(1.5)`),
 /// while calls like `f(2,5)` and `max(1,5)` keep the comma as an argument
-/// separator.
+/// separator. School `log` is deliberately not in this list: it takes one or
+/// two arguments, so `log(8,2)` is the base-2 log and a decimal inside `log`
+/// is written with a dot (`log(1.5)`).
 pub(crate) fn is_unary_function(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -227,7 +226,6 @@ pub(crate) fn is_unary_function(name: &str) -> bool {
             | "length"
             | "listp"
             | "ln"
-            | "log"
             | "log_gamma"
             | "mat_trace"
             | "matrix_size"
