@@ -45,7 +45,10 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   with exact/decimal metadata. Display uses Danish decimal commas (solution lists use `;` to
   stay unambiguous), while editable/canonical text keeps decimal points for recalculation;
   `math.forrige`, `math.inserthistorik` and asksign errors round-trip through the model, and
-  non-solver sign questions stop with the clean `Antagelse nødvendig: …` message. Math
+  non-solver sign questions stop with the clean `Antagelse nødvendig: …` message. Display-style
+  solution lists (`[x = 0,739; x = -2]`) can be inserted from history and recalculated with
+  `math.beregn` without losing the list shape, and blank integral/derivative/triangle form
+  submissions return a clear error instead of silently reopening the form. Math
   definitions and history are saved with the document as chunked `QuillMathDefs_*` /
   `QuillMathHistory_*` custom properties (DOCX round-trip tested); reopening loads them,
   switching to a new document does not inherit them, and global UI preferences no longer

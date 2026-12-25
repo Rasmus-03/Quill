@@ -529,6 +529,10 @@ pub(crate) fn check_history_text(text: &str, defined: &[String]) -> Result<(), M
     if text.len() > MAX_MAXIMA_EXPR_BYTES {
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
     }
+    // Display-style solution lists (`[x = 0,739; x = -2]`) become canonical
+    // lists before the strict parser checks them.
+    let normalized = super::result::normalize_solution_list_input(text);
+    let text = normalized.as_str();
     let mut any = false;
     for chunk in text.split(" or ") {
         for part in chunk.split(" eller ") {

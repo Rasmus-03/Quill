@@ -1277,8 +1277,12 @@ fn open_math_form(s: &mut Session, command: &str, title: &str, fields: Vec<Value
 /// Dedicated definite-integral button/form: inserts a formatted line with the
 /// exact/decimal result instead of overwriting the user's selected expression.
 fn definite_integral_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let submitted = ["function", "expr", "var", "from", "to"].iter().any(|k| v.get(*k).is_some());
     let function = nonempty_text_param(v, &["function", "expr"])?;
     let Some(function) = function else {
+        if submitted {
+            return Err(CmdError::Params("Angiv en funktion f(x)".to_string()));
+        }
         let selected = s.selected_text();
         let selected = selected.trim();
         let default_function = if selected.is_empty() { "x^2" } else { selected };
@@ -1307,7 +1311,12 @@ fn definite_integral_cmd(s: &mut Session, v: &Value) -> CmdResult {
         .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the definite integral")))?;
     let result = normalized_math_result(&raw);
     let display = result.display_da();
-    let line = format!("∫_{{{from}}}^{{{to}}} {function} d{var} = {display}");
+    let line = format!(
+        "∫_{{{}}}^{{{}}} {} d{var} = {display}",
+        crate::math::result::danish_decimals(&from),
+        crate::math::result::danish_decimals(&to),
+        crate::math::result::danish_decimals(&function)
+    );
     super::statistics::insert_lines(s, std::slice::from_ref(&line))?;
     s.status = "Definite integral inserted".to_string();
     Ok(json!({"integral": display, "line": line, "result": result.to_json()}))
@@ -1315,8 +1324,12 @@ fn definite_integral_cmd(s: &mut Session, v: &Value) -> CmdResult {
 
 /// Dedicated higher-order derivative button/form.
 fn higher_diff_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let submitted = ["function", "expr", "var", "order", "n"].iter().any(|k| v.get(*k).is_some());
     let function = nonempty_text_param(v, &["function", "expr"])?;
     let Some(function) = function else {
+        if submitted {
+            return Err(CmdError::Params("Angiv en funktion f(x)".to_string()));
+        }
         let selected = s.selected_text();
         let selected = selected.trim();
         let default_function = if selected.is_empty() { "x^3" } else { selected };
@@ -1333,11 +1346,12 @@ fn higher_diff_cmd(s: &mut Session, v: &Value) -> CmdResult {
         );
     };
     let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
-    let order = match v.get("order").or_else(|| v.get("n")) {
-        Some(Value::String(text)) if text.trim().is_empty() => 2usize,
-        Some(raw) => order_param(&json!({"order": raw}))?,
-        None => 2usize,
-    };
+    let order = ["order", "n"]
+        .iter()
+        .find_map(|key| v.get(*key).filter(|raw| !raw.is_null() && !raw.as_str().is_some_and(|t| t.trim().is_empty())))
+        .map(|raw| order_param(&json!({"order": raw})))
+        .transpose()?
+        .unwrap_or(2);
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let expr = parse_school_checked(&function, &allowed)?;
     let cmd = MaximaCommand::call("diff", vec![expr, Expr::symbol(var.clone()), Expr::number(order.to_string())]);
@@ -1345,7 +1359,8 @@ fn higher_diff_cmd(s: &mut Session, v: &Value) -> CmdResult {
         .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the derivative")))?;
     let result = normalized_math_result(&raw);
     let display = result.display_da();
-    let line = format!("d^{order}/d{var}^{order} ({function}) = {display}");
+    let function_label = crate::math::result::danish_decimals(&function);
+    let line = format!("d^{order}/d{var}^{order} ({function_label}) = {display}");
     super::statistics::insert_lines(s, std::slice::from_ref(&line))?;
     s.status = "Higher derivative inserted".to_string();
     Ok(json!({"derivative": display, "order": order, "line": line, "result": result.to_json()}))
@@ -1402,11 +1417,86 @@ fn status_cmd(s: &mut Session, _: &Value) -> CmdResult {
     }))
 }
 
+/// Detect a display-style solution list (`[x = -2; x = 2]`): all entries
+/// are equations with the same simple variable on the left. Returns the
+/// variable and the right-hand sides so recalculating can refresh values
+/// without losing the solution-list shape.
+fn solution_list_rhs(expr: &Expr) -> Option<(String, Vec<Expr>)> {
+    let Expr::List { items, .. } = expr else { return None };
+    if items.is_empty() {
+        return None;
+    }
+    let mut var: Option<String> = None;
+    let mut rhs = Vec::with_capacity(items.len());
+    for item in items {
+        let Expr::Relation { op: crate::math::ast::RelationOp::Eq, left, right, .. } = item else {
+            return None;
+        };
+        let Expr::Symbol { name, .. } = left.as_ref() else { return None };
+        if let Some(seen) = &var {
+            if seen != name {
+                return None;
+            }
+        } else {
+            var = Some(name.clone());
+        }
+        rhs.push((**right).clone());
+    }
+    Some((var.unwrap_or_default(), rhs))
+}
+
+fn recalc_solution_list(s: &mut Session, target: Target, var: &str, rhs: &[Expr], defs: &[String]) -> CmdResult {
+    let mut entries = Vec::with_capacity(rhs.len());
+    for expr in rhs {
+        let literal = match expr {
+            Expr::Number { text, .. } => Some(text.clone()),
+            Expr::Unary { op: crate::math::ast::UnaryOp::Neg, expr: inner, .. } => match inner.as_ref() {
+                Expr::Number { text, .. } => Some(format!("-{text}")),
+                _ => None,
+            },
+            _ => None,
+        };
+        let value = if let Some(value) = literal {
+            value
+        } else {
+            let local = crate::math::numeric::eval_constant(expr);
+            if let Some(value) = local.filter(|v| s.math_decimal || v.fract() == 0.0) {
+                crate::math::numeric::format_number(value)
+            } else {
+                let cmd = if s.math_decimal { MaximaCommand::float(expr.clone()) } else { MaximaCommand::eval(expr.clone()) };
+                let raw = batch(s, &base_prelude(), defs, &cmd.to_maxima())
+                    .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the solution list")))?;
+                normalized_math_result(&raw).display_da()
+            }
+        };
+        entries.push(format!("{var} = {value}"));
+    }
+    let display = crate::math::result::MathResult::Solutions { entries, variable: Some(var.to_string()) }.display_da();
+    match target {
+        Target::Doc(_) => {
+            replace_selection(s, &display)?;
+        }
+        Target::Math => {
+            return Err(MathError::input("Solution lists cannot be recalculated inside an equation").into());
+        }
+    }
+    s.math_last = Some(display.clone());
+    push_math_history(s, &display);
+    s.status = "Solution list recalculated".to_string();
+    Ok(json!({
+        "result": display,
+        "resultModel": crate::math::result::MathResult::from_display(&display).to_json(),
+    }))
+}
+
 /// Beregn: numeric value. `2+2` → `4`; `x^2=4` → floated solutions.
 fn beregn(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let expr = parse_school_checked(input.trim(), &allowed)?;
+    if let Some((var, rhs)) = solution_list_rhs(&expr) {
+        return recalc_solution_list(s, target, &var, &rhs, &d);
+    }
     let exact = !s.math_decimal;
     let use_solvereal = solvereal_path().is_some();
     let mut cmds = Vec::new();
@@ -4304,6 +4394,40 @@ mod tests {
         assert!(t.contains("Maxima:"), "{t}");
         assert!(t.contains("SolveReal:"), "{t}");
         assert!(!st.status.is_empty());
+
+        // Blank form submissions are errors, not silent success/form reopen.
+        let mut blank = s();
+        let err = blank.run("math.bestemtintegral", &json!({"function": "", "var": "x", "from": "0", "to": "1"})).unwrap_err();
+        assert!(err.to_string().contains("funktion"), "{err}");
+        let err = blank.run("math.diffn", &json!({"function": "", "var": "x", "order": "2"})).unwrap_err();
+        assert!(err.to_string().contains("funktion"), "{err}");
+        let requests = blank.ui_requests.len();
+        assert_eq!(requests, 0, "blank submissions must not reopen the form");
+    }
+
+    #[test]
+    fn solution_list_forrige_history_and_recalculation_roundtrip() {
+        // Previous solution list inserted by Forrige survives Select all -> Beregn.
+        let mut first = s();
+        first.math_last = Some("[x = -2; x = 2]".to_string());
+        select_all(&mut first, "x^2 = 4");
+        run(&mut first, "math.forrige", json!({}));
+        assert_eq!(text(&first), "[x = -2; x = 2]");
+        run(&mut first, "select.all", json!({}));
+        let out = run(&mut first, "math.beregn", json!({}));
+        assert_eq!(out["result"], "[x = -2; x = 2]");
+        assert_eq!(text(&first), "[x = -2; x = 2]");
+
+        // Danish decimal comma plus semicolon list from history is accepted,
+        // inserted unchanged, and can be recalculated without Maxima.
+        let mut h = s();
+        select_all(&mut h, "placeholder");
+        run(&mut h, "math.inserthistorik", json!({"text": "[x = 0,739; x = -2]"}));
+        assert_eq!(text(&h), "[x = 0,739; x = -2]");
+        run(&mut h, "select.all", json!({}));
+        let out = run(&mut h, "math.beregn", json!({}));
+        assert_eq!(out["result"], "[x = 0,739; x = -2]");
+        assert_eq!(text(&h), "[x = 0,739; x = -2]");
     }
 
     #[test]
@@ -4336,5 +4460,21 @@ mod tests {
         let out = run(&mut deg, "math.diffn", json!({"function": "x^3", "var": "x", "order": 2}));
         assert_eq!(out["derivative"], "6⋅x");
         assert!(text(&deg).contains("d^2/dx^2 (x^3) = 6⋅x"), "{}", text(&deg));
+
+        // Numeric JSON bounds and function text use Danish decimal comma in the inserted line.
+        let mut dots = s();
+        let out = run(&mut dots, "math.bestemtintegral", json!({"function": "x", "var": "x", "from": "0", "to": 0.5}));
+        assert_eq!(out["integral"], "1/8");
+        assert!(text(&dots).contains("∫_{0}^{0,5} x dx = 1/8"), "{}", text(&dots));
+        let mut dot_diff = s();
+        run(&mut dot_diff, "math.diffn", json!({"function": "0.5*x^2", "var": "x", "order": 1}));
+        assert!(text(&dot_diff).contains("d^1/dx^1 (0,5*x^2) = x"), "{}", text(&dot_diff));
+
+        // Explicit JSON null order falls back to the documented default 2.
+        let mut null_order = s();
+        let out = run(&mut null_order, "math.diffn", json!({"function": "x^4", "var": "x", "order": null}));
+        assert_eq!(out["order"], 2);
+        assert_eq!(out["derivative"], "12⋅x^2");
+        assert!(text(&null_order).contains("d^2/dx^2 (x^4) = 12⋅x^2"), "{}", text(&null_order));
     }
 }

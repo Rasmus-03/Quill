@@ -275,8 +275,10 @@ fn form_request(s: &mut Session) -> CmdResult {
 }
 
 fn trekant(s: &mut Session, v: &Value) -> CmdResult {
-    let has_any = KEYS.iter().any(|k| v.get(k).is_some_and(|raw| !raw.is_null() && !raw.as_str().is_some_and(|x| x.trim().is_empty())));
-    if !has_any {
+    // A form submission sends the key set even when every field is blank;
+    // only a bare button call (`{}`) should open the form.
+    let submitted = KEYS.iter().any(|k| v.get(k).is_some());
+    if !submitted {
         return form_request(s);
     }
     let mut input = [None; 6];
@@ -428,6 +430,12 @@ mod tests {
         assert_eq!(out["solutions"].as_array().map(Vec::len), Some(2));
         assert!(out["display"].as_str().is_some_and(|t| t.contains("to mulige løsninger")));
         let err = s.run("math.trekant", &json!({"a": 1, "A": 30})).unwrap_err();
+        assert!(err.to_string().contains("mindst tre"), "{err}");
+
+        // A blank form submission is a clear error instead of silently reopening the form.
+        let err = s
+            .run("math.trekant", &json!({"a": "", "b": "", "c": "", "A": "", "B": "", "C": ""}))
+            .unwrap_err();
         assert!(err.to_string().contains("mindst tre"), "{err}");
     }
 }

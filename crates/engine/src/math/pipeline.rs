@@ -42,6 +42,10 @@ pub(crate) fn parse_school_checked(source: &str, defined: &[String]) -> Result<E
     if source.len() > MAX_MAXIMA_EXPR_BYTES {
         return Err(MathError::limit(format!("The expression is longer than {MAX_MAXIMA_EXPR_BYTES} bytes")));
     }
+    // Display-style solution lists use `;` between entries and Danish decimal
+    // commas inside them; normalize before the school parser sees it.
+    let normalized = super::result::normalize_solution_list_input(source);
+    let source = normalized.as_str();
     let expr = parse_notation(source, defined, true)?;
     validate_ast_located(&expr, defined, source)?;
     Ok(expr)

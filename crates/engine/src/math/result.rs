@@ -129,13 +129,9 @@ impl MathResult {
             return Self::Latex { source: t.to_string() };
         }
         let canonical = undanish_decimals(t);
-        if let Some(parts) = canonical.split_once(" eller ") {
-            let (a, b) = parts;
-            let mut out = Vec::new();
-            for part in [a, b] {
-                out.push(part.trim().to_string());
-            }
-            return Self::Union { parts: out };
+        let union_parts: Vec<String> = canonical.split(" eller ").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        if union_parts.len() >= 2 {
+            return Self::Union { parts: union_parts };
         }
         Self::parse_normalized(&canonical)
     }
@@ -270,6 +266,34 @@ pub(crate) fn danish_decimals(s: &str) -> String {
         }
     }
     out
+}
+
+/// Normalize display-style solution lists for parsing: `[x = 0,739; x = -2]`
+/// (semicolon separator plus Danish decimal commas) becomes the canonical
+/// `[x = 0.739, x = -2]`. Other input is returned unchanged.
+pub(crate) fn normalize_solution_list_input(source: &str) -> String {
+    let t = source.trim();
+    let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
+        return source.to_string();
+    };
+    if !has_top_level_semicolon(inner) {
+        return source.to_string();
+    }
+    let parts: Vec<String> = split_top(inner, &[';']).into_iter().map(|p| undanish_decimals(p.trim())).collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn has_top_level_semicolon(s: &str) -> bool {
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Inverse of `danish_decimals` for values edited in the document.
@@ -497,6 +521,22 @@ mod tests {
 
         assert_eq!(MathResult::parse_normalized("[]").display_da(), "ingen reel løsning");
         assert_eq!(MathResult::parse_normalized("all").kind(), "allValues");
+
+        // Integer matrix round-trips through Danish display; multi-part unions do too.
+        assert_eq!(MathResult::from_display(&matrix.display_da()).display_da(), matrix.display_da());
+        let three = MathResult::parse_normalized("%union([x < -2],[x > -1],[x > 2])");
+        assert_eq!(three.display_da(), "x < -2 eller x > -1 eller x > 2");
+        assert_eq!(MathResult::from_display(&three.display_da()), three);
+    }
+
+    #[test]
+    fn display_solution_lists_normalize_for_parsing() {
+        // Danish decimal comma inside a semicolon-separated solution list.
+        assert_eq!(normalize_solution_list_input("[x = 0,739; x = -2]"), "[x = 0.739, x = -2]");
+        assert_eq!(normalize_solution_list_input("[1,2; 3,5; 4]"), "[1.2, 3.5, 4]");
+        // Ordinary input is untouched.
+        assert_eq!(normalize_solution_list_input("[1, 2, 3]"), "[1, 2, 3]");
+        assert_eq!(normalize_solution_list_input("x = 2"), "x = 2");
     }
 
     #[test]

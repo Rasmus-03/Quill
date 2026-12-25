@@ -152,6 +152,12 @@ fn gamma_like(n: f64) -> f64 {
 /// Residual of the equation at `x`: `lhs - rhs` for `lhs = rhs`, or the
 /// expression value itself. `None` means the point could not be evaluated
 /// (pole, complex value, unknown symbol).
+/// Evaluate a constant expression locally (no free variables); `None` when a
+/// symbol or unsupported function remains. Used by solution-list round-trips.
+pub(crate) fn eval_constant(expr: &Expr) -> Option<f64> {
+    eval_scalar(expr, "\u{0}", 0.0)
+}
+
 pub(crate) fn residual(expr: &Expr, var: &str, x: f64) -> Option<f64> {
     eval_scalar(expr, var, x)
 }

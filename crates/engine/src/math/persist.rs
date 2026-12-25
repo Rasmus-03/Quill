@@ -15,15 +15,32 @@ const HISTORY_PREFIX: &str = "QuillMathHistory_";
 /// Characters per custom property. Zotero uses 255 as Word's limit; 200 keeps
 /// each chunk safely below it even with UTF-8 content.
 const CHUNK: usize = 200;
-const MAX_CHUNKS: usize = 10_000;
+
+/// Index of a property belonging to `prefix`, or `None` for other properties.
+fn chunk_index(name: &str, prefix: &str) -> Option<usize> {
+    let n = name.strip_prefix(prefix)?.parse::<usize>().ok()?;
+    (n >= 1).then_some(n)
+}
+
+/// Existing chunk properties for `prefix`, sorted by index.
+fn existing_chunks(doc: &Document, prefix: &str) -> Vec<(usize, String, String)> {
+    let mut out: Vec<(usize, String, String)> = doc
+        .custom_props
+        .iter()
+        .filter_map(|p| chunk_index(&p.name, prefix).map(|i| (i, p.name.clone(), p.value.clone())))
+        .collect();
+    out.sort_by_key(|(i, _, _)| *i);
+    out
+}
 
 fn load_list(doc: &Document, prefix: &str) -> Vec<String> {
     let mut joined = String::new();
-    for i in 1..=MAX_CHUNKS {
-        match doc.custom_prop(&format!("{prefix}{i}")) {
-            Some(chunk) => joined.push_str(chunk),
-            None => break,
+    let chunks = existing_chunks(doc, prefix);
+    for (expected, (index, _, value)) in chunks.into_iter().enumerate() {
+        if index != expected + 1 {
+            break;
         }
+        joined.push_str(&value);
     }
     if joined.is_empty() {
         return Vec::new();
@@ -35,9 +52,7 @@ fn load_list(doc: &Document, prefix: &str) -> Vec<String> {
 }
 
 fn store_list(doc: &mut Document, prefix: &str, items: &[String]) -> bool {
-    let before: Vec<(String, String)> = (1..=MAX_CHUNKS)
-        .filter_map(|i| doc.custom_prop(&format!("{prefix}{i}")).map(|v| (format!("{prefix}{i}"), v.to_string())))
-        .collect();
+    let before: Vec<(usize, String)> = existing_chunks(doc, prefix).into_iter().map(|(i, _, v)| (i, v)).collect();
     let chunks: Vec<String> = if items.is_empty() {
         Vec::new()
     } else {
@@ -48,16 +63,16 @@ fn store_list(doc: &mut Document, prefix: &str, items: &[String]) -> bool {
             .map(|c| c.iter().collect::<String>())
             .collect()
     };
-    let after: Vec<(String, String)> = chunks.iter().enumerate().map(|(i, c)| (format!("{prefix}{}", i + 1), c.clone())).collect();
+    let after: Vec<(usize, String)> = chunks.iter().enumerate().map(|(i, c)| (i + 1, c.clone())).collect();
     if before == after {
         return false;
     }
-    // Clear all old chunks (including ones beyond the new length).
-    for i in 1..=MAX_CHUNKS {
-        doc.remove_custom_prop(&format!("{prefix}{i}"));
+    let existing = existing_chunks(doc, prefix);
+    for (_, name, _) in &existing {
+        doc.remove_custom_prop(name);
     }
-    for (name, value) in &after {
-        doc.set_custom_prop(name, value);
+    for (i, value) in &after {
+        doc.set_custom_prop(&format!("{prefix}{i}"), value);
     }
     true
 }
