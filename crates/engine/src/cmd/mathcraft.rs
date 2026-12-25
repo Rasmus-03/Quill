@@ -124,6 +124,76 @@ fn solvereal_path() -> Option<String> {
     Some(path)
 }
 
+/// Status of the optional SolveReal package (phase 4): configured through
+/// `MATHCRAFT_SOLVEREAL`, found on disk, and whether the prelude loads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolveRealInstallation {
+    pub configured: bool,
+    pub found: bool,
+    /// True when `MATHCRAFT_SOLVEREAL` is set, so math batches load the package.
+    pub active: bool,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
+pub fn solvereal_installation() -> SolveRealInstallation {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return SolveRealInstallation {
+            configured: false,
+            found: false,
+            active: false,
+            path: None,
+            detail: "SolveReal is unavailable in the web app".to_string(),
+        };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let checked = |path: String, active: bool| {
+            let found = std::path::Path::new(&path).is_file();
+            let detail = if found && active {
+                format!("SolveReal found at {path} and loaded by MATHCRAFT_SOLVEREAL")
+            } else if found {
+                format!("SolveReal found at {path} but not activated; set MATHCRAFT_SOLVEREAL={path}")
+            } else if active {
+                format!("MATHCRAFT_SOLVEREAL is set to {path}, but the file was not found")
+            } else {
+                "SolveReal was not found".to_string()
+            };
+            SolveRealInstallation { configured: active, found, active, path: Some(path), detail }
+        };
+        if let Some(path) = solvereal_path() {
+            return checked(path, true);
+        }
+        // A standard Linux location: report it as found but not active rather
+        // than silently changing what math commands load.
+        if let Some(home) = std::env::var_os("HOME") {
+            let candidate = std::path::PathBuf::from(home).join(".local/share/mathcraft/packages/solvereal.mac");
+            if candidate.is_file() {
+                return checked(candidate.to_string_lossy().into_owned(), false);
+            }
+        }
+        SolveRealInstallation {
+            configured: false,
+            found: false,
+            active: false,
+            path: None,
+            detail: "SolveReal was not found; set MATHCRAFT_SOLVEREAL=/path/to/solvereal.mac".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MathRuntimeStatus {
+    pub maxima: MaximaInstallation,
+    pub solvereal: SolveRealInstallation,
+}
+
+/// Fresh status for the WordMat status strip and `math.status`.
+pub fn math_runtime_status() -> MathRuntimeStatus {
+    MathRuntimeStatus { maxima: maxima_installation(), solvereal: solvereal_installation() }
+}
+
 /// Convert a failed unit conversion: Maxima rejecting the units is a unit
 /// error for the UI, while service failures keep their Maxima kind.
 fn unit_error(error: MaximaError) -> MathError {
@@ -699,26 +769,15 @@ fn is_lone_atom(inner: &str) -> bool {
 /// bigfloat (`1.9b0` → `1.9`), `%union` intervals (`… eller …`),
 /// Maxima `log(...)` → `ln(...)`, `%pi`/`%e`/`%i` constants, empty real
 /// solutions, `⋅` for `*`.
-fn pretty_answer(result: &str) -> String {
+fn normalized_math_result(result: &str) -> crate::math::result::MathResult {
     if result.starts_with("$$") {
-        return result.to_string();
+        return crate::math::result::MathResult::Latex { source: result.to_string() };
     }
-    let t = result.trim();
-    if t == "[]" {
-        return "ingen reel løsning".to_string();
-    }
-    let mut s = t.to_string();
-    if s.starts_with("%union(") && s.ends_with(')') {
-        let inner = &s["%union(".len()..s.len() - 1];
-        let parts: Vec<String> = split_top(inner)
-            .into_iter()
-            .map(|p| p.trim().trim_start_matches('[').trim_end_matches(']').trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect();
-        if !parts.is_empty() {
-            s = parts.join(" eller ");
-        }
-    }
+    // Compute a structured result (P4) from the cleaned Maxima output. The
+    // model centralises Danish decimal commas, solution lists, unions,
+    // matrices and exact/decimal metadata. Non-solver sign questions come
+    // back as an Assumption variant with a clean display.
+    let mut s = result.trim().to_string();
     s = unbigfloat(&s);
     s = replace_log_with_ln(&s);
     s = expand_small_exponents(&s);
@@ -727,7 +786,12 @@ fn pretty_answer(result: &str) -> String {
     // Trim before `%pi`/`%e` become Unicode: trim_float_zeros walks bytes.
     s = trim_float_zeros(&s);
     s = unpercent_consts(&s);
-    answer_dots(&s)
+    let dotted = answer_dots(&s);
+    crate::math::result::MathResult::parse_normalized(&dotted)
+}
+
+fn pretty_answer(result: &str) -> String {
+    normalized_math_result(result).display_da()
 }
 
 /// Maxima prints the natural logarithm as `log(...)`; school notation is
@@ -1116,16 +1180,226 @@ fn simplify_best(s: &mut Session, _: &Value) -> CmdResult {
     }
 }
 
-fn diff_int(s: &mut Session, v: &Value, maxima_fn: &str, what: &str) -> CmdResult {
+/// Parse `order`/`n` for higher derivatives: a whole number 1..=10.
+fn order_param(v: &Value) -> Result<usize, CmdError> {
+    let raw = ["order", "n"].into_iter().find_map(|key| v.get(key).filter(|raw| !raw.is_null()));
+    let Some(raw) = raw else { return Ok(1) };
+    let order = match raw {
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            if !f.is_finite() || f.fract() != 0.0 {
+                return Err(CmdError::Params("The derivative order must be a whole number between 1 and 10".to_string()));
+            }
+            f as i64
+        }
+        Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(1);
+            }
+            text.parse::<i64>()
+                .map_err(|_| CmdError::Params("The derivative order must be a whole number between 1 and 10".to_string()))?
+        }
+        _ => return Err(CmdError::Params("The derivative order must be a whole number between 1 and 10".to_string())),
+    };
+    if !(1..=10).contains(&order) {
+        return Err(CmdError::Params("The derivative order must be a whole number between 1 and 10".to_string()));
+    }
+    Ok(order as usize)
+}
+
+fn diff_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let order = order_param(v)?;
     let (input, target) = math_input(s)?;
     let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let expr = parse_checked(input.trim(), &allowed)?;
-    let cmd = MaximaCommand::call(maxima_fn, vec![expr, Expr::symbol(var)]);
+    let args = if order == 1 { vec![expr, Expr::symbol(var)] } else { vec![expr, Expr::symbol(var), Expr::number(order.to_string())] };
+    let cmd = MaximaCommand::call("diff", args);
     match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
         Ok(r) => apply_result(s, target, input.trim(), &r),
-        Err(e) => Err(MathError::Maxima(e.with_context(format!("Could not {what}"))).into()),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not differentiere")).into()),
     }
+}
+
+fn nonempty_text_param(v: &Value, keys: &[&str]) -> Result<Option<String>, CmdError> {
+    for key in keys {
+        let Some(raw) = v.get(*key).filter(|raw| !raw.is_null()) else { continue };
+        let text = match raw {
+            Value::String(t) => t.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => return Err(CmdError::Params(format!("`{key}` must be a number or expression"))),
+        };
+        if !text.is_empty() {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_bound(raw: &str, allowed: &[String], what: &str) -> Result<Expr, CmdError> {
+    parse_school_checked(raw, allowed).map_err(|e| CmdError::Math(MathError::input(format!("{what}: {e}"))))
+}
+
+fn integrate_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let from = nonempty_text_param(v, &["from", "a"])?;
+    let to = nonempty_text_param(v, &["to", "b"])?;
+    let bounds = match (from, to) {
+        (None, None) => None,
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        _ => return Err(MathError::input("Give both from and to for a definite integral").into()),
+    };
+    let (input, target) = math_input(s)?;
+    let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_checked(input.trim(), &allowed)?;
+    let args = match bounds {
+        Some((lo_raw, hi_raw)) => {
+            let lo = parse_bound(&lo_raw, &allowed, "Lower limit")?;
+            let hi = parse_bound(&hi_raw, &allowed, "Upper limit")?;
+            vec![expr, Expr::symbol(var), lo, hi]
+        }
+        None => vec![expr, Expr::symbol(var)],
+    };
+    let cmd = MaximaCommand::call("integrate", args);
+    match batch(s, &base_prelude(), &d, &cmd.to_maxima()) {
+        Ok(r) => apply_result(s, target, input.trim(), &r),
+        Err(e) => Err(MathError::Maxima(e.with_context("Could not integrere")).into()),
+    }
+}
+
+/// Open the generic math form (statistics/mathcraft UI contract).
+fn open_math_form(s: &mut Session, command: &str, title: &str, fields: Vec<Value>) -> CmdResult {
+    s.ui_requests.push(json!({"open": "mathForm", "command": command, "title": title, "fields": fields}));
+    sel_result(s)
+}
+
+/// Dedicated definite-integral button/form: inserts a formatted line with the
+/// exact/decimal result instead of overwriting the user's selected expression.
+fn definite_integral_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let function = nonempty_text_param(v, &["function", "expr"])?;
+    let Some(function) = function else {
+        let selected = s.selected_text();
+        let selected = selected.trim();
+        let default_function = if selected.is_empty() { "x^2" } else { selected };
+        let default_var = v.get("var").and_then(Value::as_str).filter(|x| !x.trim().is_empty()).unwrap_or("x");
+        return open_math_form(
+            s,
+            "math.bestemtintegral",
+            "Bestemt integral",
+            vec![
+                json!({"key": "function", "label": "Funktion f(x)", "default": default_function, "multiline": false}),
+                json!({"key": "var", "label": "Variabel", "default": default_var, "multiline": false}),
+                json!({"key": "from", "label": "Fra (a)", "default": "0", "multiline": false}),
+                json!({"key": "to", "label": "Til (b)", "default": "1", "multiline": false}),
+            ],
+        );
+    };
+    let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
+    let from = nonempty_text_param(v, &["from", "a"])?.ok_or_else(|| CmdError::Params("Angiv den nedre grænse (from)".to_string()))?;
+    let to = nonempty_text_param(v, &["to", "b"])?.ok_or_else(|| CmdError::Params("Angiv den øvre grænse (to)".to_string()))?;
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(&function, &allowed)?;
+    let lo = parse_bound(&from, &allowed, "Lower limit")?;
+    let hi = parse_bound(&to, &allowed, "Upper limit")?;
+    let cmd = MaximaCommand::call("integrate", vec![expr, Expr::symbol(var.clone()), lo, hi]);
+    let raw = batch(s, &base_prelude(), &d, &cmd.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the definite integral")))?;
+    let result = normalized_math_result(&raw);
+    let display = result.display_da();
+    let line = format!("∫_{{{from}}}^{{{to}}} {function} d{var} = {display}");
+    super::statistics::insert_lines(s, std::slice::from_ref(&line))?;
+    s.status = "Definite integral inserted".to_string();
+    Ok(json!({"integral": display, "line": line, "result": result.to_json()}))
+}
+
+/// Dedicated higher-order derivative button/form.
+fn higher_diff_cmd(s: &mut Session, v: &Value) -> CmdResult {
+    let function = nonempty_text_param(v, &["function", "expr"])?;
+    let Some(function) = function else {
+        let selected = s.selected_text();
+        let selected = selected.trim();
+        let default_function = if selected.is_empty() { "x^3" } else { selected };
+        let default_var = v.get("var").and_then(Value::as_str).filter(|x| !x.trim().is_empty()).unwrap_or("x");
+        return open_math_form(
+            s,
+            "math.diffn",
+            "Højereordens differentialkvotient",
+            vec![
+                json!({"key": "function", "label": "Funktion f(x)", "default": default_function, "multiline": false}),
+                json!({"key": "var", "label": "Variabel", "default": default_var, "multiline": false}),
+                json!({"key": "order", "label": "Orden (1–10)", "default": "2", "multiline": false}),
+            ],
+        );
+    };
+    let var = check_var_name(v.get("var").and_then(Value::as_str).unwrap_or("x"))?;
+    let order = match v.get("order").or_else(|| v.get("n")) {
+        Some(Value::String(text)) if text.trim().is_empty() => 2usize,
+        Some(raw) => order_param(&json!({"order": raw}))?,
+        None => 2usize,
+    };
+    let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
+    let expr = parse_school_checked(&function, &allowed)?;
+    let cmd = MaximaCommand::call("diff", vec![expr, Expr::symbol(var.clone()), Expr::number(order.to_string())]);
+    let raw = batch(s, &base_prelude(), &d, &cmd.to_maxima())
+        .map_err(|e| MathError::Maxima(e.with_context("Could not calculate the derivative")))?;
+    let result = normalized_math_result(&raw);
+    let display = result.display_da();
+    let line = format!("d^{order}/d{var}^{order} ({function}) = {display}");
+    super::statistics::insert_lines(s, std::slice::from_ref(&line))?;
+    s.status = "Higher derivative inserted".to_string();
+    Ok(json!({"derivative": display, "order": order, "line": line, "result": result.to_json()}))
+}
+
+/// Maxima / SolveReal status inserted into the document and returned as JSON.
+fn status_cmd(s: &mut Session, _: &Value) -> CmdResult {
+    let status = math_runtime_status();
+    let maxima = &status.maxima;
+    let sr = &status.solvereal;
+    let maxima_line = if maxima.available() {
+        match &maxima.version {
+            Some(v) => format!("Maxima: fundet (version {v})"),
+            None => "Maxima: fundet (ukendt version)".to_string(),
+        }
+    } else {
+        format!("Maxima: ikke fundet ({})", maxima.detail)
+    };
+    let sr_line = if sr.found && sr.active {
+        "SolveReal: fundet og aktiveret".to_string()
+    } else if sr.found {
+        "SolveReal: fundet, men ikke aktiveret (sæt MATHCRAFT_SOLVEREAL)".to_string()
+    } else if sr.active {
+        "SolveReal: konfigureret, men filen blev ikke fundet".to_string()
+    } else {
+        "SolveReal: ikke fundet".to_string()
+    };
+    let mut lines = vec![maxima_line.clone(), format!("Maxima-sti: {}", maxima.executable.as_deref().unwrap_or("–")), sr_line.clone()];
+    if let Some(path) = &sr.path {
+        lines.push(format!("SolveReal-sti: {path}"));
+    }
+    super::statistics::insert_lines(s, &lines)?;
+    let summary = format!(
+        "Maxima: {} · SolveReal: {}",
+        if maxima.available() { "fundet" } else { "ikke fundet" },
+        if sr.found && sr.active { "fundet og aktiveret" } else if sr.found { "fundet (ikke aktiveret)" } else { "ikke fundet" }
+    );
+    s.status = summary.clone();
+    Ok(json!({
+        "maxima": {
+            "found": maxima.available(),
+            "version": maxima.version.clone(),
+            "path": maxima.executable.clone(),
+            "detail": maxima.detail.clone(),
+        },
+        "solvereal": {
+            "configured": sr.configured,
+            "found": sr.found,
+            "active": sr.active,
+            "path": sr.path.clone(),
+            "detail": sr.detail.clone(),
+        },
+        "summary": summary,
+    }))
 }
 
 /// Beregn: numeric value. `2+2` → `4`; `x^2=4` → floated solutions.
@@ -1486,8 +1760,11 @@ fn historik_insat(s: &mut Session, v: &Value) -> CmdResult {
         return Err(MathError::input("No history item chosen").into());
     }
     check_history_text(t, &def_names(s))?;
-    replace_selection(s, t)?;
-    s.math_last = Some(t.to_string());
+    // Round-trip the stored Danish display through the result model so a
+    // history item stays canonical when edited and recalculated.
+    let normalized = crate::math::result::MathResult::from_display(t).display_da();
+    replace_selection(s, &normalized)?;
+    s.math_last = Some(normalized);
     s.status = "Inserted result".to_string();
     sel_result(s)
 }
@@ -1625,6 +1902,9 @@ fn forrige(s: &mut Session, _: &Value) -> CmdResult {
     if last.trim().is_empty() {
         return Err(MathError::input("No previous result yet").into());
     }
+    // Round-trip through the structured result (display → model → display)
+    // so a Danish decimal answer remains stable when reused.
+    let last = crate::math::result::MathResult::from_display(&last).display_da();
     replace_selection(s, &last)?;
     let end = s.sel.focus.clone();
     let start = Pos { off: end.off.saturating_sub(last.len()), ..end.clone() };
@@ -2125,6 +2405,9 @@ fn define(s: &mut Session, v: &Value) -> CmdResult {
     let canonical = render_definition(&parsed);
     s.math_defs.retain(|d| definition_name(d).as_deref() != Some(checked.as_str()));
     s.math_defs.push(canonical);
+    if crate::math::persist::sync_math_state(s) {
+        s.touch();
+    }
     s.status = format!("Defined {name}");
     sel_result(s)
 }
@@ -2146,6 +2429,9 @@ fn undefine(s: &mut Session, v: &Value) -> CmdResult {
         let before = s.math_defs.len();
         s.math_defs.retain(|d| def_lhs(d) != name);
         s.status = if s.math_defs.len() < before { format!("Removed definition {name}") } else { format!("No definition named {name}") };
+    }
+    if crate::math::persist::sync_math_state(s) {
+        s.touch();
     }
     sel_result(s)
 }
@@ -2175,10 +2461,11 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
             "math.boksplot",
         ],
     ),
-    ("Calculus", &["math.diff", "math.integrate", "math.graense", "math.taylor"]),
+    ("Calculus", &["math.diff", "math.integrate", "math.bestemtintegral", "math.diffn", "math.graense", "math.taylor"]),
     ("Formulas", &["math.formler", "math.gem"]),
     ("Graph", &["math.graf", "math.grafrediger", "math.grafanalyse", "math.vaerditabel"]),
-    ("More", &["math.maxima", "math.forrige", "math.exakt", "math.decimal", "equation.number"]),
+    ("Geometry", &["math.trekant"]),
+    ("More", &["math.maxima", "math.status", "math.forrige", "math.exakt", "math.decimal", "equation.number"]),
 ];
 
 /// First-run setup: create the Math tab with all math groups when
@@ -2190,7 +2477,7 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
 /// layout that lags gets missing math commands appended **once** — picking
 /// up new features on old prefs — and then the "deliberately removed never
 /// returns" rule holds again until we bump the version for a layout change.
-const MATH_LAYOUT_VERSION: u32 = 4;
+const MATH_LAYOUT_VERSION: u32 = 5;
 
 pub fn ensure_wordmat_tab(session: &mut Session) {
     if session.ribbon.tabs.iter().any(|t| t.name == "WordMat") {
@@ -2257,10 +2544,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("math.enhed", "Units", "Math › Units", enhed).params(r#"{"float"?: true for decimals}"#),
         CommandSpec::new("math.numeric", "Decimal", "Math › Units", |s, _| unary(s, "float", "evaluere")).params("{}"),
         CommandSpec::new("math.simplify", "Simplify", "Math › Rewrite", simplify_best).params("{}"),
-        CommandSpec::new("math.diff", "Differentiate", "Math › Calculate", |s, v| diff_int(s, v, "diff", "differentiere"))
-            .params(r#"{"var"?: variable, default "x"}"#),
-        CommandSpec::new("math.integrate", "Antiderivative", "Math › Calculate", |s, v| diff_int(s, v, "integrate", "integrere"))
-            .params(r#"{"var"?: variable, default "x"}"#),
+        CommandSpec::new("math.diff", "Differentiate", "Math › Calculate", diff_cmd)
+            .params(r#"{"var"?: variable, default "x", "order"?: derivative order 1..10, "n"?: alias for order}"#),
+        CommandSpec::new("math.integrate", "Antiderivative", "Math › Calculate", integrate_cmd)
+            .params(r#"{"var"?: variable, default "x", "from"?: lower limit, "to"?: upper limit (both make a definite integral)}"#),
+        CommandSpec::new("math.bestemtintegral", "Definite integral", "Math › Calculus", definite_integral_cmd)
+            .params(r#"{"function"?, "var"?: default "x", "from"?, "to"?: empty opens the form}"#),
+        CommandSpec::new("math.diffn", "Higher derivative", "Math › Calculus", higher_diff_cmd)
+            .params(r#"{"function"?, "var"?: default "x", "order"?: 1..10; empty opens the form}"#),
+        CommandSpec::new("math.status", "Maxima / SolveReal status", "Math › More", status_cmd).params("{}"),
         CommandSpec::new("math.expand", "Expand", "Math › Rewrite", |s, _| unary(s, "expand", "udvide")).params("{}"),
         CommandSpec::new("math.factor", "Factor", "Math › Rewrite", |s, _| unary(s, "factor", "faktorisere")).params("{}"),
         CommandSpec::new("math.latex", "To LaTeX", "Math › LaTeX", |s, _| unary_tex(s, &Value::Null)).params("{}"),
@@ -2369,7 +2661,7 @@ mod tests {
         let mut s = s();
         select_all(&mut s, "[1, 2, 3, 4]");
         run(&mut s, "math.middel", json!({}));
-        assert!(text(&s).contains("2.5"), "got {}", text(&s));
+        assert!(text(&s).contains("2,5"), "got {}", text(&s));
     }
 
     #[test]
@@ -2378,7 +2670,7 @@ mod tests {
         select_all(&mut s, "[0.00000000001, 0.00000000003]");
         run(&mut s, "math.middel", json!({}));
         let out = text(&s);
-        assert!(out.contains("0.00000000002") || out.contains("2e-11"), "got {out}");
+        assert!(out.contains("0,00000000002") || out.contains("2e-11"), "got {out}");
     }
 
     #[test]
@@ -2460,8 +2752,8 @@ mod tests {
     #[test]
     fn pretty_answer_schools_the_output() {
         assert_eq!(pretty_answer("[]"), "ingen reel løsning");
-        assert_eq!(pretty_answer("[x = 1.895494b0]"), "[x = 1.895494]");
-        assert_eq!(pretty_answer("1.9b+3"), "1.9e+3");
+        assert_eq!(pretty_answer("[x = 1.895494b0]"), "[x = 1,895494]");
+        assert_eq!(pretty_answer("1.9b+3"), "1,9e+3");
         assert_eq!(pretty_answer("%union([2 < x],[x < -2])"), "2 < x eller x < -2");
         assert_eq!(pretty_answer("log(2)"), "ln(2)");
         assert_eq!(pretty_answer("log(10)/log(2)"), "ln(10)/ln(2)");
@@ -2471,10 +2763,10 @@ mod tests {
         assert_eq!(pretty_answer(&"y = %e^x⋅%c".replace('⋅', "*")), "y = e^x⋅C");
         assert_eq!(pretty_answer("%pi"), "π");
         assert_eq!(pretty_answer("a*b"), "a⋅b");
-        assert_eq!(pretty_answer(&trim_float_zeros("[x = -(1.0*sqrt(a)),x = sqrt(a)]")), "[x = -sqrt(a),x = sqrt(a)]");
+        assert_eq!(pretty_answer(&trim_float_zeros("[x = -(1.0*sqrt(a)),x = sqrt(a)]")), "[x = -sqrt(a); x = sqrt(a)]");
         assert_eq!(pretty_answer(&trim_float_zeros("[y = 1.0-1.0*x^2]")), "[y = 1-x^2]");
-        assert_eq!(pretty_answer("[x = 7.390851e-1]"), "[x = 0.7390851]");
-        assert_eq!(pretty_answer("[x = 5.0e-1]"), "[x = 0.5]");
+        assert_eq!(pretty_answer("[x = 7.390851e-1]"), "[x = 0,7390851]");
+        assert_eq!(pretty_answer("[x = 5.0e-1]"), "[x = 0,5]");
         assert_eq!(pretty_answer("[x = 1.0e-9]"), "[x = 1e-9]");
         assert_eq!(pretty_answer("2500.0 ` m"), "2500 m");
         assert_eq!(pretty_answer("25/18 ` m/s"), "25/18 m/s");
@@ -3192,7 +3484,7 @@ mod tests {
         let err = limit.run("math.graense", &json!({})).unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "limit took {:?}", started.elapsed());
         let msg = err.to_string();
-        assert!(msg.contains("Maxima asked a question: Is ") && msg.contains("positive, negative or zero?"), "{msg}");
+        assert!(msg.contains("Antagelse nødvendig: Is ") && msg.contains("positive, negative or zero?"), "{msg}");
         let mut integrate = s();
         select_all(&mut integrate, "x^n");
         let started = std::time::Instant::now();
@@ -3240,7 +3532,7 @@ mod tests {
         select_all(&mut cosine, "cos(x) = x");
         run(&mut cosine, "math.solvenum", json!({"var": "x"}));
         let out = text(&cosine);
-        assert!(out.contains("0.739"), "got {out}");
+        assert!(out.contains("0,739"), "got {out}");
     }
 
     #[test]
@@ -3262,7 +3554,7 @@ mod tests {
         select_all(&mut interval, "sin(x)=0");
         run(&mut interval, "math.solvenum", json!({"var": "x", "from": 1, "to": 7}));
         let out = text(&interval);
-        assert!(out.contains("x = 3.141") && out.contains("x = 6.283"), "got {out}");
+        assert!(out.contains("x = 3,141") && out.contains("x = 6,283"), "got {out}");
         // Guess picks the root nearest to the start value.
         let mut guess = s();
         select_all(&mut guess, "x^2=4");
@@ -3337,7 +3629,7 @@ mod tests {
         select_all(&mut num, "e^x=2");
         run(&mut num, "math.solvenum", json!({}));
         let out = text(&num);
-        assert!(out.contains("0.693147"), "got {out}");
+        assert!(out.contains("0,693147"), "got {out}");
         assert!(!out.contains("log(e)"), "Euler e leaked as a symbol: {out}");
     }
 
@@ -3446,7 +3738,7 @@ mod tests {
             assert!(err.to_string().contains("only restated the equation"), "isolate: {err}");
         } else {
             run(&mut cosine, "math.isoler", json!({"var": "x"}));
-            assert!(text(&cosine).contains("0.739"), "got {}", text(&cosine));
+            assert!(text(&cosine).contains("0,739"), "got {}", text(&cosine));
         }
     }
 
@@ -3480,7 +3772,7 @@ mod tests {
         select_all(&mut calc, "cos(x) = x");
         if solvereal_path().is_some() {
             run(&mut calc, "math.beregn", json!({"var": "x"}));
-            assert!(text(&calc).contains("0.739"), "got {}", text(&calc));
+            assert!(text(&calc).contains("0,739"), "got {}", text(&calc));
         } else {
             let err = calc.run("math.beregn", &json!({"var": "x"})).unwrap_err();
             assert!(err.to_string().contains("only restated the equation"), "beregn: {err}");
@@ -3542,7 +3834,7 @@ mod tests {
         select_all(&mut limit, "sin(x)/x, x, 0,5");
         run(&mut limit, "math.graense", json!({}));
         let out = text(&limit);
-        assert!(out.contains("0.9588"), "limit at 0.5, got {out}");
+        assert!(out.contains("0,9588"), "limit at 0.5, got {out}");
 
         let mut system = s();
         select_all(&mut system, "x+y=3, x-y=0,5");
@@ -3554,7 +3846,7 @@ mod tests {
         select_all(&mut taylor, "sin(x), x, 0,5, 2");
         run(&mut taylor, "math.taylor", json!({}));
         let out = text(&taylor);
-        assert!(out.contains("sin(1/2)") && out.contains("cos(1/2)") && out.contains("(x-0.5)"), "taylor at 0.5, got {out}");
+        assert!(out.contains("sin(1/2)") && out.contains("cos(1/2)") && out.contains("(x-0,5)"), "taylor at 0.5, got {out}");
     }
 
     #[test]
@@ -3969,5 +4261,80 @@ mod tests {
         run(&mut s, "select.all", json!({}));
         run(&mut s, "math.beregn", json!({}));
         assert_eq!(text(&s), "2+2*4 = 10");
+    }
+
+    #[test]
+    fn phase4_calculus_validation_and_forms() {
+        let mut base = s();
+        select_all(&mut base, "x^2");
+        let err = base.run("math.integrate", &json!({"var": "x", "from": "0"})).unwrap_err();
+        assert!(err.to_string().contains("both from and to"), "{err}");
+
+        let mut d = s();
+        select_all(&mut d, "x^3");
+        for bad in [json!({"order": 0}), json!({"order": 11}), json!({"order": "1.5"}), json!({"n": "x"})] {
+            let err = d.run("math.diff", &bad).unwrap_err();
+            assert!(err.to_string().contains("between 1 and 10"), "{bad}: {err}");
+        }
+
+        // The two dedicated calculus buttons open forms without deleting the
+        // selected expression, and prefill it as the function.
+        let mut form = s();
+        select_all(&mut form, "x^2");
+        run(&mut form, "math.bestemtintegral", json!({}));
+        let req = form.ui_requests.last().expect("integral form request");
+        assert_eq!(req["open"], "mathForm");
+        assert_eq!(req["command"], "math.bestemtintegral");
+        assert_eq!(req["fields"].as_array().map(Vec::len), Some(4));
+        assert_eq!(req["fields"][0]["default"], "x^2");
+        assert_eq!(text(&form), "x^2");
+        run(&mut form, "math.diffn", json!({}));
+        let req = form.ui_requests.last().expect("diff form request");
+        assert_eq!(req["command"], "math.diffn");
+        assert_eq!(req["fields"].as_array().map(Vec::len), Some(3));
+        assert_eq!(req["fields"][2]["default"], "2");
+        assert_eq!(text(&form), "x^2");
+
+        // Status command works without requiring Maxima on the test machine.
+        let mut st = s();
+        let out = run(&mut st, "math.status", json!({}));
+        assert_eq!(out["maxima"]["found"].as_bool(), Some(maxima_available()));
+        assert!(out["solvereal"].as_object().is_some());
+        let t = text(&st);
+        assert!(t.contains("Maxima:"), "{t}");
+        assert!(t.contains("SolveReal:"), "{t}");
+        assert!(!st.status.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn definite_integral_higher_derivative_and_forms_with_maxima() {
+        let mut sel = s();
+        select_all(&mut sel, "x^2");
+        run(&mut sel, "math.integrate", json!({"var": "x", "from": "0", "to": "1"}));
+        assert_eq!(text(&sel), "x^2 = 1/3");
+
+        let mut hi = s();
+        select_all(&mut hi, "x^3");
+        run(&mut hi, "math.diff", json!({"var": "x", "order": 2}));
+        assert_eq!(text(&hi), "x^3 = 6⋅x");
+
+        let mut form = s();
+        select_all(&mut form, "x^2");
+        let out = run(&mut form, "math.bestemtintegral", json!({"function": "x^2", "var": "x", "from": "0", "to": "1"}));
+        assert_eq!(out["integral"], "1/3");
+        assert!(text(&form).contains("∫_{0}^{1} x^2 dx = 1/3"), "{}", text(&form));
+
+        // Danish decimal comma in the bounds is accepted too.
+        let mut half = s();
+        let out = run(&mut half, "math.bestemtintegral", json!({"function": "x", "var": "x", "from": "0", "to": "0,5"}));
+        assert_eq!(out["integral"], "1/8");
+        assert!(text(&half).contains("∫_{0}^{0,5} x dx = 1/8"), "{}", text(&half));
+
+        let mut deg = s();
+        select_all(&mut deg, "x^2");
+        let out = run(&mut deg, "math.diffn", json!({"function": "x^3", "var": "x", "order": 2}));
+        assert_eq!(out["derivative"], "6⋅x");
+        assert!(text(&deg).contains("d^2/dx^2 (x^3) = 6⋅x"), "{}", text(&deg));
     }
 }

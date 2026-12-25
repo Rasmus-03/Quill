@@ -8,4 +8,7 @@ pub(crate) fn push_math_history(s: &mut Session, answer: &str) {
     }
     s.math_history.insert(0, answer.to_string());
     s.math_history.truncate(MATH_HISTORY_CAP);
+    if crate::math::persist::sync_math_state(s) {
+        s.touch();
+    }
 }

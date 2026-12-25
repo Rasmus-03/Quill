@@ -282,7 +282,13 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     match entry {
                         // Every tab hidden: nothing to show.
                         Some(e) if e.hidden => return,
-                        Some(e) if e.custom => return custom_groups(app, ui, &e.groups),
+                        Some(e) if e.custom => {
+                            custom_groups(app, ui, &e.groups);
+                            if app.ui.tab == "Math" {
+                                math_status_group(app, ui);
+                            }
+                            return;
+                        }
                         _ => {}
                     }
                     match app.ui.tab.as_str() {
@@ -310,6 +316,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     }
                     if let Some(e) = entry {
                         custom_groups(app, ui, &e.groups);
+                    }
+                    if app.ui.tab == "Math" {
+                        math_status_group(app, ui);
                     }
                 });
             });
@@ -342,6 +351,45 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
 
 /// Custom groups (Customize Ribbon, #379): up to three commands as large buttons, more as small
 /// labelled buttons in columns of three. Each shows the command's own icon and label.
+/// Maxima/SolveReal status beside the Math tab's WordMat buttons. The full
+/// probe runs once (`WordApp::new`); the cached answer keeps frame cost at
+/// zero. `math.status` inserts the same details in the document.
+fn math_status_group(app: &mut WordApp, ui: &mut Ui) {
+    let status = match &app.math_status {
+        Some(status) => status.clone(),
+        None => {
+            let status = wordcraft_engine::cmd::mathcraft::math_runtime_status();
+            app.math_status = Some(status.clone());
+            status
+        }
+    };
+    let maxima = &status.maxima;
+    let maxima_text = if maxima.available() {
+        maxima.version.as_ref().map_or_else(|| "Maxima: found".to_string(), |v| format!("Maxima: found ({v})"))
+    } else {
+        "Maxima: not found".to_string()
+    };
+    let sr = &status.solvereal;
+    let sr_text = if sr.found && sr.active {
+        "SolveReal: found (active)".to_string()
+    } else if sr.found {
+        "SolveReal: found (not active)".to_string()
+    } else if sr.active {
+        "SolveReal: configured, file missing".to_string()
+    } else {
+        "SolveReal: not found".to_string()
+    };
+    let maxima_detail = maxima.detail.clone();
+    let sr_detail = sr.detail.clone();
+    crate::widgets::group_titled(ui, "Math status", "Status", None, app, |ui, _app| {
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(maxima_text).font(regular(11.0))).on_hover_text(maxima_detail);
+            ui.label(egui::RichText::new(sr_text).font(regular(11.0))).on_hover_text(sr_detail);
+        });
+    });
+}
+
 fn custom_groups(app: &mut WordApp, ui: &mut Ui, groups: &[wordcraft_engine::ribbon::CustomGroup]) {
     for g in groups {
         let ids: Vec<(&str, String)> =

@@ -1044,7 +1044,9 @@ mod imp {
                 }
                 return Some(MaximaError::evaluation("Maxima asked too many questions about this expression; simplify the expression".to_string()));
             }
-            return Some(MaximaError::evaluation(format!("Maxima asked a question: {question}")));
+            let raw = format!("Maxima asked a question: {question}");
+            let message = crate::math::result::MathResult::assumption_from_error(&raw).map_or(raw, |a| a.display_da());
+            return Some(MaximaError::evaluation(message));
         }
         None
     }
@@ -1285,7 +1287,7 @@ mod imp {
             let service = fake.service(Duration::from_secs(5));
             let started = std::time::Instant::now();
             let err = service.batch(&[], &[], "ASKWRAP").unwrap_err();
-            assert!(err.message().contains("Maxima asked a question: Is 2*a*x+b positive, negative or zero?"), "{err}");
+            assert!(err.message().contains("Antagelse nødvendig: Is 2*a*x+b positive, negative or zero?"), "{err}");
             assert!(started.elapsed() < Duration::from_secs(2), "refusing a wrapped prompt took {:?}", started.elapsed());
             let started = std::time::Instant::now();
             let err = service.batch_with_questions(&[], &[], "ASKODD", SignQuestions::AnswerSigns).unwrap_err();

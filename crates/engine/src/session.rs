@@ -637,6 +637,8 @@ impl Session {
     pub fn new(doc: Document) -> Self {
         let start = doc.start_of(StoryRef::Body);
         let bib_style = doc_bib_style(&doc);
+        let math_defs = crate::math::persist::load_math_defs(&doc);
+        let math_history = crate::math::persist::load_math_history(&doc);
         Session {
             doc,
             sel: Selection::caret(start),
@@ -649,9 +651,9 @@ impl Session {
             pending_move: None,
             clipboard_text: String::new(),
             clip_history: Default::default(),
-            math_defs: Vec::new(),
+            math_defs,
             math_last: None,
-            math_history: Vec::new(),
+            math_history,
             math_decimal: false,
             maxima: crate::maxima::MaximaService::new(),
             find: FindState::default(),
@@ -1042,6 +1044,9 @@ impl Session {
         self.bib_style = doc_bib_style(&doc);
         self.doc = doc;
         self.doc.ensure_nonempty();
+        self.math_defs = crate::math::persist::load_math_defs(&self.doc);
+        self.math_history = crate::math::persist::load_math_history(&self.doc);
+        self.math_last = None;
         self.password = None;
         // A new document must not inherit session variables from the old one.
         self.maxima.reset();

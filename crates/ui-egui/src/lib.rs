@@ -472,6 +472,8 @@ pub struct WordApp {
     pub math_formula_pick: Option<Vec<FormulaGroup>>,
     /// Pending statistics/regression input form; set from a `mathForm` request.
     pub math_form: Option<MathForm>,
+    /// Cached Maxima/SolveReal status for the Math tab's status group.
+    pub math_status: Option<wordcraft_engine::cmd::mathcraft::MathRuntimeStatus>,
     /// The Colors dialog (More Colors…), shown above any other dialog (#606).
     pub colors: Option<colors::ColorsDialog>,
     /// The Restrict Editing pane (#412).
@@ -585,11 +587,11 @@ impl WordApp {
         }
         // First run (or wiped prefs): the math tab builds itself.
         wordcraft_engine::cmd::mathcraft::ensure_wordmat_tab(&mut session);
-        let maxima = wordcraft_engine::cmd::mathcraft::maxima_installation();
-        if !maxima.available() {
+        let runtime_status = wordcraft_engine::cmd::mathcraft::math_runtime_status();
+        if !runtime_status.maxima.available() {
             session.status = "Math needs Maxima. Install it, then restart Quill; see docs/wordmat-fane.md for setup.".to_string();
         } else {
-            session.status = maxima.detail;
+            session.status = runtime_status.maxima.detail.clone();
         }
         WordApp {
             session,
@@ -604,6 +606,7 @@ impl WordApp {
             math_history_pick: None,
             math_formula_pick: None,
             math_form: None,
+            math_status: Some(runtime_status),
             colors: None,
             restrict: Default::default(),
             status_msg: None,
@@ -681,7 +684,10 @@ impl WordApp {
         ui.initials = self.session.initials.clone();
         ui.dictionary = wordcraft_engine::proof::user_dictionary();
         ui.editing = self.session.prefs.clone();
-        ui.editing.math_defs = self.session.math_defs.clone();
+        // Definitions belong to the open document (custom properties); do not
+        // mirror them into global preferences, where another document could
+        // pick them up again.
+        ui.editing.math_defs.clear();
         ui.editing.math_decimal = self.session.math_decimal;
         ui.read_aloud_rate = self.session.read_aloud.rate();
         ui.read_aloud_skip_citations = self.session.read_aloud.skip_citations;
@@ -713,7 +719,9 @@ impl WordApp {
             }
         }
         self.session.prefs = std::mem::take(&mut self.ui.editing);
-        self.session.math_defs = self.session.prefs.math_defs.clone();
+        // Legacy global definitions must not overwrite the document's stored
+        // definitions; documents now carry their own `QuillMathDefs_*` props.
+        self.session.prefs.math_defs.clear();
         self.session.math_decimal = self.session.prefs.math_decimal;
         self.session.read_aloud.set_rate(self.ui.read_aloud_rate);
         self.session.read_aloud.skip_citations = self.ui.read_aloud_skip_citations;

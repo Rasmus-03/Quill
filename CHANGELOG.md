@@ -39,6 +39,25 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   nonzero), and a printed line that only looks like a question is no longer mistaken for one.
   Any other command where Maxima asks a question stops at once with the question as the error
   instead of waiting for the 30-second timeout
+- **Structured math answers and a WordMat everyday flow (phase 4)**: Maxima answers now go
+  through a structured `MathResult` model (`math/result.rs`) covering no solution, all values,
+  LaTeX, assumption questions, solution lists, unions, matrices, lists, equations and values
+  with exact/decimal metadata. Display uses Danish decimal commas (solution lists use `;` to
+  stay unambiguous), while editable/canonical text keeps decimal points for recalculation;
+  `math.forrige`, `math.inserthistorik` and asksign errors round-trip through the model, and
+  non-solver sign questions stop with the clean `Antagelse nødvendig: …` message. Math
+  definitions and history are saved with the document as chunked `QuillMathDefs_*` /
+  `QuillMathHistory_*` custom properties (DOCX round-trip tested); reopening loads them,
+  switching to a new document does not inherit them, and global UI preferences no longer
+  overwrite document definitions. `math.integrate` accepts `from`/`to` (with aliases `a`/`b`)
+  for definite integrals, `math.diff` accepts `order`/`n` (1–10), and the new Calculus buttons
+  `math.bestemtintegral` and `math.diffn` open prefilled forms and insert formatted Danish
+  results without deleting the selection. The new Geometry button `math.trekant` opens a local
+  triangle solver (SSS, SAS, ASA/AAS, SSA with explicit ambiguity/two solutions, Danish
+  decimals, area, validation). `math.status` and a Status group in the Math tab report whether
+  Maxima and SolveReal are found (SolveReal at the standard Linux path is reported as found
+  but not active until `MATHCRAFT_SOLVEREAL` is set). Layout version is bumped so old Math
+  tabs pick up the new buttons once.
 - **Editable graphs, analysis and value tables**: graphs can be saved as editable
   specifications (functions, variable, interval and colors) embedded in the picture alt
   text, so they survive DOCX save/reopen and reopen in a prefilled edit form (`math.graf`
