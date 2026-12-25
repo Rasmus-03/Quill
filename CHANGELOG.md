@@ -39,6 +39,16 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   nonzero), and a printed line that only looks like a question is no longer mistaken for one.
   Any other command where Maxima asks a question stops at once with the question as the error
   instead of waiting for the 30-second timeout
+- **Statistics and probability work from the ribbon**: the Math tab now has buttons
+  and input dialogs for descriptive statistics (formatted table), binomial and normal
+  probabilities, normal quantiles, confidence intervals, one-sample t-tests, chi-squared
+  tests, linear/exponential/power/polynomial regression with R²/residuals/plot, histograms
+  and box plots. All commands run locally in Rust, insert formatted text, tables and PNG
+  plots instead of raw JSON, and accept Danish decimal commas in data lists and pairs
+  (for example `1,5 2,5; 2,5 4,5`; with `model=exponential`/`power` using spaces between x and y). The beta/gamma/t kernels
+  were corrected to match reference values (binomial CDF, t critical values and chi-squared
+  p-values are now tested against known numbers). The built-in Math tab layout version is
+  bumped so existing saved layouts pick up the new buttons once.
 - **Solve numeric works without SolveReal**: when Maxima only echoes a one-variable
   equation such as `cos(x) = x`, `math.solvenum` now uses a pure-Rust bisection + Newton
   solver instead of reporting an error. It finds multiple roots (for example `x^3 - x = 0`),

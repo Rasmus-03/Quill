@@ -73,32 +73,32 @@ Statusordene nedenfor følger opgaven: **Implementeret**, **Delvist implementere
 
 | Funktion | Status | Findes og er korrekt | Brugerarbejdsgang | Formatering og dokument | Mangler / næste skridt |
 |---|---|---|---|---|---|
-| Middelværdi (`math.middel`, `math.deskriptiv`) | Implementeret | Ja: lokalt for numeriske lister med `n-1`-standardafvigelse; symbolsk fallback til Maxima `descriptive`; `[1,2,3,4]` giver `2.5`. | Marker liste eller brug `math.deskriptiv` med `values`. | `math.middel` indsætter svar i dokumentet; `math.deskriptiv` returnerer JSON. | `math.deskriptiv` mangler dokumentformatering/indsættelse. |
-| Median | Implementeret | Ja: lokal `Descriptive.median` med lineær interpolation (R type 7); eksponeret via `math.deskriptiv`. | Brug `math.deskriptiv`. | JSON-resultat. | **Kræver UI/dokumentintegration:** ingen WordMat-statistikdialog eller tabelindsættelse. |
+| Middelværdi (`math.middel`, `math.deskriptiv`) | Implementeret | Ja: lokalt for numeriske lister med `n-1`-standardafvigelse; symbolsk fallback til Maxima `descriptive`; `[1,2,3,4]` giver `2.5`. `math.deskriptiv` indsætter nu en formateret tabel i dokumentet og returnerer fortsat JSON til scripts. | Marker liste eller brug `math.deskriptiv` med `values`; uden input åbner knappen en indtastningsdialog. | `math.middel` indsætter svar i dokumentet; `math.deskriptiv` indsætter tabel med danske tal. | Flere lokale skridt og bedre forklaring af decimal-tilstand kan tilføjes. |
+| Median | Implementeret | Ja: lokal `Descriptive.median` med lineær interpolation (R type 7); eksponeret via `math.deskriptiv`. | Brug `math.deskriptiv` eller knappen i WordMat-fanen. | Formateret tabel i dokumentet (ikke JSON). | Ingen kendte blokerende fejl. |
 | Standardafvigelse (`math.spredning`) | Implementeret | Ja: stikprøve-standardafvigelse (`n-1`) lokalt; Maxima fallback for symbolsk input. | Marker liste og vælg Standard deviation. | Svar indsættes i dokumentet. | Populationsstandardafvigelse mangler som valgmulighed. |
-| Varians | Implementeret | Ja: lokal `variance` i `math.deskriptiv`; ikke egen kommando. | Brug `math.deskriptiv`. | JSON. | **Kræver UI:** egen kommando/dialog mangler. |
-| Kvartiler, IQR, min/max | Implementeret | Ja: beregnes lokalt og returneres af `math.deskriptiv`. | Brug `math.deskriptiv`. | JSON. | **Kræver UI/dokumentintegration:** boksplot og tabelvisning. |
-| Lineær regression | Mangler | Ingen implementationsfunktion eller kommando i `statistics.rs`; Maxima kan `linear_regression`/`fit` manuelt. | Ingen dedikeret arbejdsgang. | Intet resultatobjekt. | **Kræver motorarbejde/UI.** |
-| Eksponentiel regression | Mangler | Samme som lineær regression. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Potensregression | Mangler | Samme. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Polynomiel regression | Mangler | Samme. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
+| Varians | Implementeret | Ja: lokal `variance` i `math.deskriptiv`; ingen separat kommando. | Brug `math.deskriptiv`. | Indgår i den indsatte tabel. | Egen kommando/dialog kan tilføjes. |
+| Kvartiler, IQR, min/max | Implementeret | Ja: beregnes lokalt og returneres af `math.deskriptiv` samt genbruges af `math.boksplot`; `Q1/Q3` bruger samme datamodel som medianen. | Brug `math.deskriptiv` eller `math.boksplot`. | Tabel og boksplot indsættes i dokumentet. | Outlier-detektion (1,5×IQR) er ikke tegnet som separate punkter. |
+| Lineær regression | Implementeret | Ja: lokal mindste-kvadraters fit i `statistics.rs`; `math.regression` med `model=linear` giver ligning, koefficienter, R² og residualer. | Knappen Regression i WordMat-fanen eller kommandoen med `data` (punkter som `x y; x y`, dansk decimalkomma tillades). | Formateret tekst, residualtabel med x/y/forventet/residual og PNG-plot. | Ingen gemt regressionsmodel som redigerbart dokumentobjekt endnu. |
+| Eksponentiel regression | Implementeret | Ja: log-transform af positive y-værdier, fit `y = a·e^(b·x)`; R² og residualer beregnes på den oprindelige y-skala. Ikke-positive y giver tydelig fejl. | Samme Regression-knap/dialog med `model=exponential`; punkter skrives `x y; x y`. | Tekst, residualtabel og PNG-plot med data og kurve. | Kræver positive y-værdier; ingen vægtet regression. |
+| Potensregression | Implementeret | Ja: log-transform af positive x- og y-værdier, fit `y = a·x^b`; R² og residualer på oprindelig skala. Ikke-positive x/y giver tydelig fejl. | Samme Regression-knap/dialog med `model=power`; punkter skrives `x y; x y`. | Tekst, residualtabel og PNG-plot. | Kræver positive x- og y-værdier. |
+| Polynomiel regression | Implementeret | Ja: normal-ligninger med Gauss-elimination; grad 1–8, kræver mindst grad+1 punkter og tilstrækkelige forskellige x-værdier. | Samme Regression-knap/dialog med `model=polynomial` og `degree`. | Tekst med ligning og R², residualtabel og PNG-plot. | Højere grad end 8 afvises; numerisk stabilitet er begrænset ved høje grader. |
 | Sinusregression | Mangler | Samme. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Histogram | Mangler | Ingen `.cmd`-kommando eller grafdata for histogram; kun Graf-PNG til funktioner. | Ingen. | Intet. | **Kræver motorarbejde/UI/dokumentintegration.** |
-| Boksplot | Mangler | Kvartiler findes i datamodellen, men ingen tegning. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Residualer | Mangler | Ingen regressionsmodel, der kan beregne residualer. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Datamodel (`Dataset`, `Series`) | Delvist implementeret | Findes i `statistics.rs` som fælles model for serier, men kun beskrivende statistik bruger den i dag. | Ikke eksponeret som dokumenttabel. | Ikke knyttet til dokumentobjekter. | **Kræver dokumentintegration:** tabel-/datasætobjekt og fælles resultatmodel. |
+| Histogram | Implementeret | Ja: `math.histogram` med automatisk Sturges-antalkasser eller 1–100 angivne bins; tæller alle værdier i datamodellen. | Histogram-knap/dialog eller kommando med `values`/`bins`. | Formateret oversigt, interval-/frekvenstabel og PNG-histogram. | Ikke et redigerbart diagramobjekt; kun PNG + tabel. |
+| Boksplot | Implementeret | Ja: `math.boksplot` genbruger min, Q1, median, Q3, maks og IQR fra `descriptive`; tegner vandret boksplot med danske aksetal. | Boksplot-knap/dialog eller kommando med `values`. | Formateret tekst og PNG-boksplot. | Outliers og sammenligning af flere serier mangler. |
+| Residualer | Implementeret | Ja: `math.regression` returnerer residualer og forventede y-værdier i JSON og indsætter dem i en dokumenttabel. | Regression-knap/dialog. | Residualtabel og plot. | Gemmes ikke som struktureret model i dokumentet. |
+| Datamodel (`Dataset`, `Series`) | Delvist implementeret | Findes i `statistics.rs` som fælles model for serier; kommandoerne læser lokale lister/JSON og deler `descriptive`/`histogram`/`boksplot`. | Data indtastes i dialog eller markeres som tekst; JSON-arrays til scripts. | Resultatet er formateret tabel/tekst/PNG, ikke et vedvarende dataobjekt. | **Kræver dokumentintegration:** tabel-/datasætobjekt og fælles resultatmodel. |
 
 ## 5. Sandsynlighedsregning
 
 | Funktion | Status | Findes og er korrekt | Brugerarbejdsgang | Formatering og dokument | Mangler / næste skridt |
 |---|---|---|---|---|---|
-| Binomialfordeling | Delvist implementeret | `binomial_cdf` i `statistics.rs` er implementeret og testet; ingen `math.*`-kommando. | Ingen UI-kommando. | Intet dokumentresultat. | **Kræver motorarbejde/UI:** sandsynligheder, fraktiler og fordelingsobject. |
-| Normalfordeling | Delvist implementeret | `normal_cdf` og `normal_quantile` er lokalt implementeret (Hastings/bisection) og testet; ingen kommando. | Ingen. | Intet. | **Kræver UI/dokumentintegration.** |
-| Sandsynligheder | Delvist implementeret | Beregningskerner for normal, binomial, chi-i-anden og t findes; ingen samlet sandsynlighedskommando. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Fraktiler | Delvist implementeret | `normal_quantile` findes; ingen generel fraktilkommando eller binomial-/t-fraktil. | Ingen. | Intet. | **Kræver motorarbejde/UI.** |
-| Konfidensintervaller | Delvist implementeret | `confidence_mean` (z) og `confidence_mean_t` findes og er testet; ingen kommando. | Ingen. | Intet. | **Kræver UI/dokumentintegration.** |
-| Hypotesetest | Delvist implementeret | `t_test_one_sample` og chi-i-anden-test findes og er testet; ingen kommando. | Ingen. | Intet. | **Kræver UI/dokumentintegration.** |
-| Fordelings- og inferensresultater i dokumentet | Mangler | `statistics.rs` returnerer structs/JSON, ikke dokumentindhold. | Ingen. | Intet. | **Kræver dokumentintegration/resultatmodel.** |
+| Binomialfordeling | Implementeret | Ja: `math.binomial` eksponerer `binomial_cdf` med `n`, `p`, `k` og viser både `P(X ≤ k)` og `P(X = k)`; grænser valideres. | Binomial-knap/dialog eller kommando. | Formateret tekst i dokumentet med danske tal. | Binomial-fraktiler og flere kumulative parametre mangler. |
+| Normalfordeling | Implementeret | Ja: `math.normalfordeling` viser venstre/højre hale og z for vilkårlige μ og σ>0; `math.normalkvantil` eksponerer `normal_quantile`. `normal_cdf` er Hastings-approksimationen (~1,5e-5). | Normal-/Normal quantile-knapper/dialoger eller kommandoer. | Formateret tekst i dokumentet. | Ingen fordelingstæthedsplot; approksimationens nøjagtighed er ca. 1,5e-5. |
+| Sandsynligheder | Implementeret | Ja: lokale kommandoer dækker binomial-, normal-, t- og chi-i-anden-beregninger uden Maxima. | WordMat-fanens statistik-/sandsynlighedsknapper. | Formateret tekst/tabeller i dokumentet. | Andre fordelinger (Poisson, geometrisk m.fl.) mangler. |
+| Fraktiler | Delvist implementeret | `math.normalkvantil` dækker normalfraktiler; binomial- og t-fraktiler mangler. | Normal quantile-knap/dialog. | Formateret tekst. | Tilføj binomial- og t-fraktiler samt grafvisning. |
+| Konfidensintervaller | Implementeret | Ja: `math.konfidens` bruger z-interval når `sigma` er angivet og t-interval ellers; `confidence_mean`/`confidence_mean_t` er testet. | Konfidensinterval-knap/dialog eller kommando. | Formateret tekst med interval, middelværdi, n og metode. | Ingen grafisk visning. |
+| Hypotesetest | Implementeret | Ja: `math.ttest` (et-udvalgs t-test) og `math.chikvadrat` (goodness-of-fit med valgfri df); kritiske værdier og p-værdier bruger nu korrigerede beta-/gamma-kerner og er testet mod kendte referenceværdier. | t-test- og Chi-i-anden-knapper/dialoger eller kommandoer. | Formateret konklusion (`Forkast H0`/`Forkast ikke H0`) i dokumentet. | To-udvalgs t-test, variansanalyse og ikke-parametriske tests mangler. |
+| Fordelings- og inferensresultater i dokumentet | Implementeret | Ja: alle nye statistik-/sandsynlighedskommandoer indsætter formateret tekst eller tabeller i dokumentet; JSON returneres kun til scripts. | Knapper/dialoger i WordMat-fanen. | Dansk decimalformatering i tekst og tabeller. | Struktureret resultatmodel (P4) og redigerbare statistikobjekter mangler. |
 
 ## 6. Øvrigt
 
@@ -128,7 +128,7 @@ Statusordene nedenfor følger opgaven: **Implementeret**, **Delvist implementere
 ## 8. Prioriterede huller
 
 1. **Grafobjekt og grafanalyse** – størst brugeroplevelsesmangel i forhold til WordMat+.
-2. **Statistik- og regressionskommandoer** – beregningskerner og datamodel findes, men regression, histogram, boksplot, residualer og distributioner mangler som kommandoer/UI.
+2. **Statistik- og regressionsobjekter** – kommandoer, dialoger, regression, histogram, boksplot og residualer er nu på plads lokalt; vedvarende data-/diagramobjekter og flere tests mangler.
 3. **Persistente definitioner og historik** – nødvendigt for en reel arbejdsdag og genåbning af dokumenter.
 4. **Resultatmodel (P4)** – nødvendig for pålidelig formatering af løsningsmængder, intervaller, matricer og statistik på tværs af dokument, LaTeX og tekst.
 5. **Komplekse tal, trekantsløser og udvidede calculus-workflows** – kan bygges oven på den eksisterende AST og Maxima-backend.

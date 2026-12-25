@@ -2158,7 +2158,23 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
     ("Units", &["math.enhed", "math.numeric"]),
     ("LaTeX", &["math.latex"]),
     ("Matrix", &["math.determinant", "math.invers", "math.egenvaerdier", "math.ligningssystem"]),
-    ("Statistics", &["math.deskriptiv", "math.middel", "math.spredning"]),
+    (
+        "Statistics",
+        &[
+            "math.deskriptiv",
+            "math.middel",
+            "math.spredning",
+            "math.binomial",
+            "math.normalfordeling",
+            "math.normalkvantil",
+            "math.konfidens",
+            "math.ttest",
+            "math.chikvadrat",
+            "math.regression",
+            "math.histogram",
+            "math.boksplot",
+        ],
+    ),
     ("Calculus", &["math.diff", "math.integrate", "math.graense", "math.taylor"]),
     ("Formulas", &["math.formler", "math.gem"]),
     ("Graph", &["math.graf"]),
@@ -2174,7 +2190,7 @@ const LAYOUT_WORDMAT: &[(&str, &[&str])] = &[
 /// layout that lags gets missing math commands appended **once** — picking
 /// up new features on old prefs — and then the "deliberately removed never
 /// returns" rule holds again until we bump the version for a layout change.
-const MATH_LAYOUT_VERSION: u32 = 2;
+const MATH_LAYOUT_VERSION: u32 = 3;
 
 pub fn ensure_wordmat_tab(session: &mut Session) {
     if session.ribbon.tabs.iter().any(|t| t.name == "WordMat") {

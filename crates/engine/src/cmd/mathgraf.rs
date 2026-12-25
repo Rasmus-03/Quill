@@ -22,10 +22,10 @@ use crate::{CmdError, CmdResult, CommandSpec, Selection, Session};
 /// Points per curve (one Maxima call each).
 const SAMPLES: usize = 240;
 /// PNG size.
-const IMG_W: u32 = 900;
-const IMG_H: u32 = 600;
+pub(crate) const IMG_W: u32 = 900;
+pub(crate) const IMG_H: u32 = 600;
 /// Curve colors: blue, red, green.
-const COLORS: [[u8; 3]; 3] = [[37, 99, 235], [220, 38, 38], [22, 163, 74]];
+pub(crate) const COLORS: [[u8; 3]; 3] = [[37, 99, 235], [220, 38, 38], [22, 163, 74]];
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec::new("math.graf", "Plot graph", "Math › Graph", graf).params(r#"{"spec"?: "f(x)=x^2, -5, 5", "var"?: variable, "width"?: pt}"#)]
@@ -343,7 +343,7 @@ fn parse_num(s: &str, i: &mut usize) -> Result<Option<f64>, MathError> {
 }
 
 /// Nice axis step (1/2/5×10^n) for ~`want` ticks.
-fn nice_step(raw: f64) -> f64 {
+pub(crate) fn nice_step(raw: f64) -> f64 {
     if !raw.is_finite() || raw <= 0.0 {
         return 1.0;
     }
@@ -361,7 +361,7 @@ fn nice_step(raw: f64) -> f64 {
 }
 
 /// Danish tick label (`2,5`, never `2.5`).
-fn fmt_tick(v: f64, step: f64) -> String {
+pub(crate) fn fmt_tick(v: f64, step: f64) -> String {
     if v.abs() < 0.5e-9 {
         return "0".to_string();
     }
@@ -399,27 +399,35 @@ fn glyph(ch: char) -> [u8; 5] {
     }
 }
 
-struct Canvas {
-    img: image::RgbImage,
+pub(crate) struct Canvas {
+    pub(crate) img: image::RgbImage,
 }
 
 impl Canvas {
-    fn px(&mut self, x: i32, y: i32, c: [u8; 3]) {
+    pub(crate) fn new() -> Self {
+        Self { img: image::RgbImage::from_pixel(IMG_W, IMG_H, image::Rgb([255, 255, 255])) }
+    }
+    pub(crate) fn px(&mut self, x: i32, y: i32, c: [u8; 3]) {
         if x >= 0 && y >= 0 && (x as u32) < IMG_W && (y as u32) < IMG_H {
             self.img.put_pixel(x as u32, y as u32, image::Rgb(c));
         }
     }
-    fn hline(&mut self, x0: i32, x1: i32, y: i32, c: [u8; 3]) {
+    pub(crate) fn hline(&mut self, x0: i32, x1: i32, y: i32, c: [u8; 3]) {
         for x in x0.min(x1)..=x0.max(x1) {
             self.px(x, y, c);
         }
     }
-    fn vline(&mut self, x: i32, y0: i32, y1: i32, c: [u8; 3]) {
+    pub(crate) fn vline(&mut self, x: i32, y0: i32, y1: i32, c: [u8; 3]) {
         for y in y0.min(y1)..=y0.max(y1) {
             self.px(x, y, c);
         }
     }
-    fn line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: [u8; 3], wide: bool) {
+    pub(crate) fn fill_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 3]) {
+        for y in y0.min(y1)..=y0.max(y1) {
+            self.hline(x0, x1, y, c);
+        }
+    }
+    pub(crate) fn line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: [u8; 3], wide: bool) {
         let dx = (x1 - x0).abs();
         let dy = -(y1 - y0).abs();
         let sx = if x0 < x1 { 1 } else { -1 };
@@ -444,7 +452,7 @@ impl Canvas {
             }
         }
     }
-    fn text(&mut self, mut x: i32, y: i32, s: &str, c: [u8; 3]) {
+    pub(crate) fn text(&mut self, mut x: i32, y: i32, s: &str, c: [u8; 3]) {
         const S: i32 = 3;
         for ch in s.chars() {
             for (row, bits) in glyph(ch).iter().enumerate() {
@@ -461,7 +469,7 @@ impl Canvas {
             x += 4 * S;
         }
     }
-    fn text_w(s: &str) -> i32 {
+    pub(crate) fn text_w(s: &str) -> i32 {
         s.chars().count() as i32 * 12
     }
 }

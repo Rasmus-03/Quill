@@ -418,6 +418,25 @@ pub struct MathHistoryPick {
     pub items: Vec<String>,
 }
 
+/// A field in the generic math form dialog (statistics/regression input).
+#[derive(Clone, Debug)]
+pub struct MathFormField {
+    pub key: String,
+    pub label: String,
+    pub default: String,
+    pub multiline: bool,
+}
+
+/// Pending math form: command id, dialog title and editable fields.
+#[derive(Clone, Debug)]
+pub struct MathForm {
+    pub command: String,
+    pub title: String,
+    pub fields: Vec<MathFormField>,
+    /// Current field text, kept in the app so typing survives egui frames.
+    pub values: Vec<String>,
+}
+
 /// Pending formula choice (WordMat-style formula collection).
 #[derive(Clone, Debug)]
 pub struct FormulaGroup {
@@ -451,6 +470,8 @@ pub struct WordApp {
     pub math_history_pick: Option<MathHistoryPick>,
     /// Pending formula choice; set from a `mathFormulaPicker` request.
     pub math_formula_pick: Option<Vec<FormulaGroup>>,
+    /// Pending statistics/regression input form; set from a `mathForm` request.
+    pub math_form: Option<MathForm>,
     /// The Colors dialog (More Colors…), shown above any other dialog (#606).
     pub colors: Option<colors::ColorsDialog>,
     /// The Restrict Editing pane (#412).
@@ -582,6 +603,7 @@ impl WordApp {
             math_var_pick: None,
             math_history_pick: None,
             math_formula_pick: None,
+            math_form: None,
             colors: None,
             restrict: Default::default(),
             status_msg: None,
@@ -1120,6 +1142,53 @@ impl WordApp {
         }
     }
 
+    /// Generic math form dialog: editable fields for statistics, regression
+    /// and probability commands. OK re-runs the command with the field text.
+    fn show_math_form(&mut self, ctx: &egui::Context) {
+        let Some(form) = self.math_form.as_mut() else {
+            return;
+        };
+        let mut submit = false;
+        let mut cancel = false;
+        let title = form.title.clone();
+        egui::Window::new(&title).collapsible(false).resizable(true).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            egui::Grid::new("math_form_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                for (field, value) in form.fields.iter().zip(form.values.iter_mut()) {
+                    ui.label(&field.label);
+                    if field.multiline {
+                        ui.add(egui::TextEdit::multiline(value).desired_rows(3).desired_width(320.0));
+                    } else {
+                        ui.add(egui::TextEdit::singleline(value).desired_width(240.0));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    submit = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if submit {
+            let Some(form) = self.math_form.take() else { return };
+            let mut params = serde_json::Map::new();
+            for (field, value) in form.fields.iter().zip(form.values) {
+                params.insert(field.key.clone(), Value::String(value));
+            }
+            if let Err(e) = self.run(&form.command, Value::Object(params)) {
+                self.status(e);
+            } else {
+                self.status(self.session.status.clone());
+            }
+        } else if cancel {
+            self.math_form = None;
+        }
+    }
+
     /// Requests commands make of the UI (open a dialog…).
     fn handle_request(&mut self, req: &Value) {
         // Ctrl+F: type straight into the Navigation pane's search box (#712).
@@ -1199,6 +1268,31 @@ impl WordApp {
                         .unwrap_or_default();
                     if !groups.is_empty() {
                         self.math_formula_pick = Some(groups);
+                    }
+                }
+                "mathForm" => {
+                    let command = req.get("command").and_then(Value::as_str).unwrap_or("").to_string();
+                    let title = req.get("title").and_then(Value::as_str).unwrap_or("Mathematics").to_string();
+                    let fields: Vec<MathFormField> = req
+                        .get("fields")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .take(12)
+                                .filter_map(|f| {
+                                    Some(MathFormField {
+                                        key: f.get("key")?.as_str()?.to_string(),
+                                        label: f.get("label")?.as_str()?.to_string(),
+                                        default: f.get("default").and_then(Value::as_str).unwrap_or("").to_string(),
+                                        multiline: f.get("multiline").and_then(Value::as_bool).unwrap_or(false),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if command.starts_with("math.") && !fields.is_empty() {
+                        let values = fields.iter().map(|f| f.default.clone()).collect();
+                        self.math_form = Some(MathForm { command, title, fields, values });
                     }
                 }
                 other => self.dialog = dialogs::Dialog::open(other, self),
@@ -1865,6 +1959,7 @@ impl WordApp {
         self.show_math_var_pick(&ctx);
         self.show_math_history_pick(&ctx);
         self.show_math_formula_pick(&ctx);
+        self.show_math_form(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         file_browser::show(self, &ctx);
         colors::show(self, &ctx);
