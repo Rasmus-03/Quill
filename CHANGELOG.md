@@ -39,6 +39,19 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   nonzero), and a printed line that only looks like a question is no longer mistaken for one.
   Any other command where Maxima asks a question stops at once with the question as the error
   instead of waiting for the 30-second timeout
+- **Editable graphs, analysis and value tables**: graphs can be saved as editable
+  specifications (functions, variable, interval and colors) embedded in the picture alt
+  text, so they survive DOCX save/reopen and reopen in a prefilled edit form (`math.graf`
+  on a selected graph or `math.grafrediger`). The new Math tab Graph group has Edit graph,
+  Analyze graph and Value table buttons. Analysis computes roots, extrema, curve
+  intersections, a tangent at a chosen x and area under/between curves locally in Rust,
+  marks them on the graph (green/orange/purple/red markers, red tangent, blue shaded area)
+  and inserts formatted Danish text. Value tables insert a real document table with Danish
+  decimal commas. Plain school expressions are now sampled locally, with Maxima kept as a
+  fallback for user-defined/unsupported functions; graph analysis and value tables require
+  locally evaluable expressions (unsupported functions get a clear error). Graph editing
+  only targets a single selected graph picture, so Select All never deletes document text.
+  Layout version is bumped so old Math tabs pick up the new buttons once.
 - **Statistics and probability work from the ribbon**: the Math tab now has buttons
   and input dialogs for descriptive statistics (formatted table), binomial and normal
   probabilities, normal quantiles, confidence intervals, one-sample t-tests, chi-squared

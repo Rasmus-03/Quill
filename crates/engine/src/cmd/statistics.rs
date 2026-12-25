@@ -740,7 +740,7 @@ fn has_param(v: &Value, key: &str) -> bool {
 /// Insert lines after the selection without deleting the selected data. A
 /// leading paragraph mark is used when the caret is after existing text, so
 /// the answer starts on its own line.
-fn insert_lines(s: &mut Session, lines: &[String]) -> Result<(), CmdError> {
+pub(crate) fn insert_lines(s: &mut Session, lines: &[String]) -> Result<(), CmdError> {
     let end = s.sel.ordered().1;
     let before = s.doc.para_at(&end).is_some_and(|p| p.text.get(..end.off.min(p.text.len())).is_some_and(|t| !t.trim().is_empty()));
     s.sel = Selection::caret(end);
@@ -752,7 +752,7 @@ fn insert_lines(s: &mut Session, lines: &[String]) -> Result<(), CmdError> {
 
 /// Insert a grid-styled table at the caret (after the selection) and park
 /// the caret in the paragraph after it.
-fn insert_table(s: &mut Session, rows: &[Vec<String>], header: bool) -> Result<(), CmdError> {
+pub(crate) fn insert_table(s: &mut Session, rows: &[Vec<String>], header: bool) -> Result<(), CmdError> {
     let end = s.sel.ordered().1;
     s.sel = Selection::caret(end);
     let cols = rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 63);

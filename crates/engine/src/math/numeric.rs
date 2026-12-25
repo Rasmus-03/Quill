@@ -156,16 +156,15 @@ pub(crate) fn residual(expr: &Expr, var: &str, x: f64) -> Option<f64> {
     eval_scalar(expr, var, x)
 }
 
-struct Frame<'a> {
-    expr: &'a Expr,
-    var: &'a str,
+struct Frame<'a, F: FnMut(f64) -> Option<f64>> {
+    eval_fn: &'a mut F,
     evaluated_any: bool,
     nonzero_any: bool,
 }
 
-impl Frame<'_> {
+impl<F: FnMut(f64) -> Option<f64>> Frame<'_, F> {
     fn eval(&mut self, x: f64) -> Option<f64> {
-        let value = residual(self.expr, self.var, x);
+        let value = (self.eval_fn)(x);
         if let Some(v) = value {
             self.evaluated_any = true;
             if v != 0.0 {
@@ -177,7 +176,7 @@ impl Frame<'_> {
 }
 
 /// Central-difference derivative with a scale-aware step.
-fn derivative(frame: &mut Frame<'_>, x: f64) -> Option<f64> {
+fn derivative<F: FnMut(f64) -> Option<f64>>(frame: &mut Frame<'_, F>, x: f64) -> Option<f64> {
     let h = 1e-6 * x.abs().max(1.0);
     let a = frame.eval(x + h)?;
     let b = frame.eval(x - h)?;
@@ -188,7 +187,7 @@ fn derivative(frame: &mut Frame<'_>, x: f64) -> Option<f64> {
 /// local derivative and x scale. A positive local minimum with a small
 /// offset (`(x - 0.7)^2 + 1e-8`) therefore stays rejected, while roots of
 /// steeply scaled equations (`1e20*x - 7e19`) are accepted.
-fn root_confirmed(frame: &mut Frame<'_>, x: f64, fx: f64) -> bool {
+fn root_confirmed<F: FnMut(f64) -> Option<f64>>(frame: &mut Frame<'_, F>, x: f64, fx: f64) -> bool {
     if fx == 0.0 {
         return true;
     }
@@ -199,7 +198,7 @@ fn root_confirmed(frame: &mut Frame<'_>, x: f64, fx: f64) -> bool {
     fx.abs() <= ROOT_RESIDUAL_REL * slope.abs() * x.abs().max(X_SCALE_FLOOR)
 }
 
-fn bisection_and_newton(frame: &mut Frame<'_>, mut lo: f64, mut hi: f64, mut flo: f64) -> Option<f64> {
+fn bisection_and_newton<F: FnMut(f64) -> Option<f64>>(frame: &mut Frame<'_, F>, mut lo: f64, mut hi: f64, mut flo: f64) -> Option<f64> {
     let fhi = frame.eval(hi)?;
     if flo == 0.0 {
         return Some(lo);
@@ -239,7 +238,7 @@ fn bisection_and_newton(frame: &mut Frame<'_>, mut lo: f64, mut hi: f64, mut flo
     (root_confirmed(frame, x, fx) || (hi - lo).abs() <= 1e-9 * x.abs().max(1e-12)).then_some(x)
 }
 
-fn newton_from(frame: &mut Frame<'_>, mut x: f64) -> Option<f64> {
+fn newton_from<F: FnMut(f64) -> Option<f64>>(frame: &mut Frame<'_, F>, mut x: f64) -> Option<f64> {
     for _ in 0..120 {
         let fx = frame.eval(x)?;
         if fx == 0.0 {
@@ -277,7 +276,7 @@ fn add_root(roots: &mut Vec<f64>, root: f64) {
     roots.push(root);
 }
 
-fn roots_in_interval(frame: &mut Frame<'_>, from: f64, to: f64) -> Vec<f64> {
+fn roots_in_interval<F: FnMut(f64) -> Option<f64>>(frame: &mut Frame<'_, F>, from: f64, to: f64) -> Vec<f64> {
     let mut points: Vec<Option<f64>> = Vec::with_capacity(SAMPLES + 1);
     for i in 0..=SAMPLES {
         let x = from + (to - from) * i as f64 / SAMPLES as f64;
@@ -324,7 +323,19 @@ fn roots_in_interval(frame: &mut Frame<'_>, from: f64, to: f64) -> Vec<f64> {
 /// Solve `equation` for `var`. Returns one or more real roots in the chosen
 /// interval (or closest to the chosen guess).
 pub(crate) fn solve_equation(equation: &Expr, var: &str, options: &SolveOptions) -> Result<Vec<f64>, MathError> {
-    let mut frame = Frame { expr: equation, var, evaluated_any: false, nonzero_any: false };
+    let mut f = |x| residual(equation, var, x);
+    solve_with(&mut f, options)
+}
+
+/// Solve an arbitrary numeric function `f(x) = 0` using the same
+/// bisection + Newton search as `solve_equation`. Used by graph analysis
+/// for derivatives and curve intersections.
+pub(crate) fn solve_function<F: FnMut(f64) -> Option<f64>>(mut f: F, options: &SolveOptions) -> Result<Vec<f64>, MathError> {
+    solve_with(&mut f, options)
+}
+
+fn solve_with<F: FnMut(f64) -> Option<f64>>(eval_fn: &mut F, options: &SolveOptions) -> Result<Vec<f64>, MathError> {
+    let mut frame = Frame { eval_fn, evaluated_any: false, nonzero_any: false };
     if options.guess.is_some() && (options.from.is_some() || options.to.is_some()) {
         return Err(MathError::input("Give either a starting value or an interval, not both"));
     }
