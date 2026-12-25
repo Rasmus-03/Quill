@@ -39,6 +39,13 @@ the build is trustworthy again, and the app carries its own name everywhere a us
   nonzero), and a printed line that only looks like a question is no longer mistaken for one.
   Any other command where Maxima asks a question stops at once with the question as the error
   instead of waiting for the 30-second timeout
+- **Solve numeric works without SolveReal**: when Maxima only echoes a one-variable
+  equation such as `cos(x) = x`, `math.solvenum` now uses a pure-Rust bisection + Newton
+  solver instead of reporting an error. It finds multiple roots (for example `x^3 - x = 0`),
+  accepts an optional `guess`/`start` value or `from`/`to` interval (not both),
+  and gives a clear error when no real root is found. The new solver is covered by unit
+  tests for false minima, tiny and steeply scaled roots, and an ignored Maxima test that
+  runs when SolveReal is unavailable.
 - **Solve answers are simplified**: exponential equations such as `2^x = 8` solve to
   `x = 3` (and `2^(x+1) = 8` to `x = 2`) instead of an unsimplified fraction of logarithms;
   an answer that does not simplify keeps the readable form `x = ln(10)/ln(2)`. Isolate,

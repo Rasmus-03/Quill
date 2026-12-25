@@ -1785,19 +1785,58 @@ fn solve_plain(s: &mut Session, v: &Value) -> CmdResult {
     apply_result(s, target, input.trim(), &out.join(" eller "))
 }
 
+/// Optional numeric solver controls from the command params (`guess`/`start`
+/// or both `from` and `to`). Numeric values may be JSON numbers or Danish
+/// decimal strings.
+fn numeric_solver_options(v: &Value) -> Result<crate::math::numeric::SolveOptions, MathError> {
+    fn number(v: &Value, key: &str) -> Result<Option<f64>, MathError> {
+        let Some(raw) = v.get(key) else { return Ok(None) };
+        let n = if let Some(x) = raw.as_f64() {
+            x
+        } else if let Some(s) = raw.as_str() {
+            s.trim().replace(',', ".").parse::<f64>().map_err(|_| MathError::input(format!("{key} must be a number")))?
+        } else {
+            return Err(MathError::input(format!("{key} must be a number")));
+        };
+        if !n.is_finite() {
+            return Err(MathError::input(format!("{key} must be a finite number")));
+        }
+        Ok(Some(n))
+    }
+    let guess = match number(v, "guess")? {
+        Some(g) => Some(g),
+        None => number(v, "start")?,
+    };
+    let from = number(v, "from")?;
+    let to = number(v, "to")?;
+    if from.is_some() != to.is_some() {
+        return Err(MathError::input("Give both \"from\" and \"to\" for a numeric interval"));
+    }
+    if guess.is_some() && from.is_some() {
+        return Err(MathError::input("Give either a starting value or an interval, not both"));
+    }
+    if let (Some(a), Some(b)) = (from, to)
+        && a >= b
+    {
+        return Err(MathError::input("\"from\" must be less than \"to\""));
+    }
+    Ok(crate::math::numeric::SolveOptions { guess, from, to })
+}
+
 /// Solve numeric. With SolveReal installed, a one-variable equation uses
 /// Maxima's `nsolve`; equations with other symbols use a floated real solve,
 /// because `nsolve` refuses them and returns the equation unchanged. Every
 /// `nsolve` answer is checked to be `var = …` before it is used; anything
-/// else falls back to the verified real solve. An answer that still contains
-/// the solved variable (`[x = cos(x)]` for `cos(x) = x` without SolveReal)
-/// is the equation restated, not a solution, and is an error.
+/// else falls back to the verified real solve. Without SolveReal, an echoed
+/// equation (`[x = cos(x)]` for `cos(x) = x`) goes to the pure-Rust
+/// bisection + Newton solver instead of becoming an error.
 fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
     let (input, target) = math_input(s)?;
     let ValidatedDefinitions { defs: d, names: allowed } = validated_defs(s);
     let expr = parse_school_checked(input.trim(), &allowed)?;
     let use_solvereal = solvereal_path().is_some();
     let constants = defined_constants(&d);
+    let numeric_options = numeric_solver_options(v)?;
     let pre = base_prelude();
     let mut out = Vec::new();
     let mut last_err: Option<MaximaError> = None;
@@ -1809,26 +1848,39 @@ fn solvenum(s: &mut Session, v: &Value) -> CmdResult {
             VarPick::Many(vars) => return ask_var(s, "math.solvenum", vars),
         };
         let solved = var.clone();
+        let one_unknown = eq.free_variables().into_iter().all(|name| name == var || constants.contains(&name.as_str()));
+        // The Rust evaluator does not resolve session definitions; those
+        // equations stay on the Maxima path instead of failing numerically.
+        let plain_expression = !crate::math::numeric::uses_defined_names(&eq, &allowed);
+        // An explicit start value or interval selects the pure-Rust numeric
+        // search, also when SolveReal is installed, so the bounds are honored.
+        if !eq.is_inequality() && one_unknown && plain_expression && (numeric_options.from.is_some() || numeric_options.guess.is_some()) {
+            let roots = crate::math::numeric::solve_equation(&eq, &var, &numeric_options)?;
+            push_unique(&mut out, crate::math::numeric::roots_answer(&var, &roots));
+            continue;
+        }
         let result = if eq.is_inequality() {
-            run_prepared(s, &pre, &d, &MaximaCommand::poly_solve(eq, var))
-        } else {
-            let one_unknown = eq.free_variables().into_iter().all(|name| name == var || constants.contains(&name.as_str()));
-            if use_solvereal && one_unknown {
-                let numeric = run_prepared(s, &pre, &d, &MaximaCommand::solve_numeric(eq.clone(), var.clone()));
-                let usable = matches!(&numeric, Ok(r) if answer_roots(&var, r).is_some() && !answer_restates_var(&var, r));
-                if usable {
-                    numeric
-                } else {
-                    let retry = match &numeric {
-                        Ok(_) => true,
-                        Err(e) => e.kind() == crate::maxima::MaximaErrorKind::Evaluation,
-                    };
-                    if retry { run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq, var, true, true)) } else { numeric }
-                }
+            run_prepared(s, &pre, &d, &MaximaCommand::poly_solve(eq.clone(), var.clone()))
+        } else if use_solvereal && one_unknown {
+            let numeric = run_prepared(s, &pre, &d, &MaximaCommand::solve_numeric(eq.clone(), var.clone()));
+            let usable = matches!(&numeric, Ok(r) if answer_roots(&var, r).is_some() && !answer_restates_var(&var, r));
+            if usable {
+                numeric
             } else {
-                run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq, var, use_solvereal, true))
+                let retry = match &numeric {
+                    Ok(_) => true,
+                    Err(e) => e.kind() == crate::maxima::MaximaErrorKind::Evaluation,
+                };
+                if retry { run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq.clone(), var.clone(), true, true)) } else { numeric }
             }
+        } else {
+            run_prepared(s, &pre, &d, &MaximaCommand::real_solve(eq.clone(), var.clone(), use_solvereal, true))
         };
+        if !use_solvereal && !eq.is_inequality() && one_unknown && plain_expression && matches!(&result, Ok(r) if answer_restates_var(&var, r)) {
+            let roots = crate::math::numeric::solve_equation(&eq, &var, &numeric_options)?;
+            push_unique(&mut out, crate::math::numeric::roots_answer(&var, &roots));
+            continue;
+        }
         collect_solution(&mut out, &mut restated, &mut last_err, Some(&solved), result);
     }
     if out.is_empty() {
@@ -2180,7 +2232,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("math.beregn", "Calculate", "Math › Calculate", beregn).key("Alt+B").params("{}"),
         CommandSpec::new("math.trin", "Show steps", "Math › Calculate", trin).params("{}"),
         CommandSpec::new("math.solve", "Solve equation", "Math › Solve", solve_plain).params(r#"{"var"?: variable, default "x"}"#),
-        CommandSpec::new("math.solvenum", "Solve numeric", "Math › Solve", solvenum).params(r#"{"var"?: variable, default "x"}"#),
+        CommandSpec::new("math.solvenum", "Solve numeric", "Math › Solve", solvenum)
+            .params(r#"{"var"?: variable, default "x", "guess"?: start value, "from"?: interval start, "to"?: interval end}"#),
         CommandSpec::new("math.isoler", "Isolate", "Math › Solve", isoler).key("Alt+L").params(r#"{"var"?: variable to isolate, default "x"}"#),
         CommandSpec::new("math.solvede", "Solve ODE", "Math › Solve", solvede).params(r#"{"dep"?: default "y", "indep"?: default "x"}"#),
         CommandSpec::new("math.define", "Define", "Math › Define", define).params(r#"{"name"?, "value"?}"#),
@@ -3165,20 +3218,46 @@ mod tests {
         run(&mut none, "math.solvenum", json!({}));
         assert!(text(&none).contains("ingen reel løsning"), "got {}", text(&none));
 
+        // Without SolveReal the pure-Rust fallback solves cos(x) = x;
+        // with SolveReal nsolve does. Both must give the same fixed point.
+        let mut cosine = s();
+        select_all(&mut cosine, "cos(x) = x");
+        run(&mut cosine, "math.solvenum", json!({"var": "x"}));
+        let out = text(&cosine);
+        assert!(out.contains("0.739"), "got {out}");
+    }
+
+    #[test]
+    #[ignore]
+    fn solvenum_rust_fallback_finds_multiple_roots_and_uses_bounds() {
         if solvereal_path().is_some() {
-            let mut cosine = s();
-            select_all(&mut cosine, "cos(x) = x");
-            run(&mut cosine, "math.solvenum", json!({"var": "x"}));
-            let out = text(&cosine);
-            assert!(out.contains("7.390851") || out.contains("0.739"), "got {out}");
-        } else {
-            // Without SolveReal, solve() only restates cos(x) = x; that is
-            // not a numeric answer.
-            let mut cosine = s();
-            select_all(&mut cosine, "cos(x) = x");
-            let err = cosine.run("math.solvenum", &json!({"var": "x"})).unwrap_err();
-            assert!(err.to_string().contains("only restated the equation"), "{err}");
+            return;
         }
+        // Polynomial with three roots: the fallback searches [-10, 10].
+        let mut cubic = s();
+        select_all(&mut cubic, "x^3-x=0");
+        run(&mut cubic, "math.solvenum", json!({"var": "x"}));
+        let out = text(&cubic);
+        for r in ["x = -1", "x = 0", "x = 1"] {
+            assert!(out.contains(r), "{r} missing: {out}");
+        }
+        // Interval restricts the search: sin(x) = 0 on [1, 7] has pi and 2pi.
+        let mut interval = s();
+        select_all(&mut interval, "sin(x)=0");
+        run(&mut interval, "math.solvenum", json!({"var": "x", "from": 1, "to": 7}));
+        let out = text(&interval);
+        assert!(out.contains("x = 3.141") && out.contains("x = 6.283"), "got {out}");
+        // Guess picks the root nearest to the start value.
+        let mut guess = s();
+        select_all(&mut guess, "x^2=4");
+        run(&mut guess, "math.solvenum", json!({"var": "x", "guess": -3}));
+        let out = text(&guess);
+        assert!(out.contains("x = -2") && !out.contains("x = 2"), "got {out}");
+        // Clear error when the fallback finds no root in the interval.
+        let mut missing = s();
+        select_all(&mut missing, "cos(x)=x");
+        let err = missing.run("math.solvenum", &json!({"var": "x", "from": 2, "to": 3})).unwrap_err();
+        assert!(err.to_string().contains("Found no real root"), "{err}");
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub(crate) mod error;
 pub(crate) mod formulas;
 pub(crate) mod history;
 pub(crate) mod notation;
+pub(crate) mod numeric;
 pub(crate) mod parse;
 pub(crate) mod pipeline;
 pub(crate) mod validate;
